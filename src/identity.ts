@@ -12,7 +12,9 @@ export function identify(pid: number): Identity {
 
   const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
   const end = stat.lastIndexOf(')');
-  const start = stat.slice(end + 2).split(/\s+/)[22 - 3];
+  const fields = stat.slice(end + 2).split(/\s+/);
+  if (fields[0] === 'T' || fields[0] === 't') throw Error('PROCESS_STOPPED');
+  const start = fields[22 - 3];
   if (!stat.startsWith(`${pid} (`) || end < 0 || start === undefined || !/^[0-9]+$/.test(start)) {
     throw new Error(`Invalid /proc stat for PID ${pid}`);
   }

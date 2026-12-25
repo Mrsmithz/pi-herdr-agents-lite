@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { identify, observe } from '../src/identity.ts';
 
 test('observes the matching child until it exits', { skip: process.platform !== 'linux', timeout: 5_000 }, async () => {
@@ -21,6 +22,22 @@ test('observes the matching child until it exits', { skip: process.platform !== 
   }
   assert.equal(observe(identity), 'exited');
   assert.throws(() => identify(identity.pid));
+});
+
+test('a stopped child is uncertain, not exited', { skip: process.platform !== 'linux', timeout: 5000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
+  const exit = once(child, 'exit');
+  try {
+    assert.ok(child.pid);
+    const identity = identify(child.pid);
+    child.kill('SIGSTOP');
+    for (let i = 0; i < 50 && observe(identity) === 'alive'; i++) await delay(10);
+    assert.equal(observe(identity), 'uncertain');
+  } finally {
+    child.kill('SIGCONT');
+    child.stdin.end();
+    await exit;
+  }
 });
 
 test('rejects malformed identities', () => {

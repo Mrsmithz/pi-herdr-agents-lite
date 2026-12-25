@@ -26,4 +26,20 @@ The tests run the Pi agent loop with an in-memory provider. They need no provide
 
 A returned report is model output. It does not prove child process termination or task acceptance. Tool selection restricts which callbacks Pi can invoke. It does not sandbox shell commands.
 
+## Run the Linux pane checks
+
+With Legacy Herdr 0.9.5 on `PATH` and unprivileged user and network namespaces enabled, run:
+
+```sh
+corepack pnpm test:herdr
+```
+
+This starts a private headless server with an isolated home, socket and Pi directory. The real Pi loop runs in child processes with a fake provider and no network access. The checks cover shared tab placement, server focus, report delivery before exit, cancellation, parent and child crashes, and a mismatched startup receipt. They do not verify an attached TUI.
+
+`runPane` in `src/supervisor.ts` currently supports Linux, `tools: []` and ordinary checkouts only. Share a `LegacyPanes` instance within a workspace. Use a trusted local server and shell. The parent sends the launch and credential over a private Unix socket after checking the pane, command, PID and start time. The child must finish preflight and receive permission to start before contacting the provider.
+
+Cancelling the run or losing the parent connection aborts the provider request. If the child stays alive, it sends itself `SIGTERM` after five seconds and `SIGKILL` after ten. This requires a responsive child event loop. The parent never sends a termination signal to a numeric PID. If the child is suspended or exit cannot be verified after cancellation, the result is `uncertain`.
+
+Execution metadata and reports are local to `$PI_CODING_AGENT_DIR/pi-herdr-agents-lite` (default `~/.pi/agent/pi-herdr-agents-lite`). Treat reports as sensitive model output. A report alone cannot complete an execution. Failed and uncertain panes stay open for inspection. Do not automatically retry an uncertain launch. Reload recovery, resumption, worktrees and the Pi tool interface are not implemented yet.
+
 [MIT license](LICENSE)
