@@ -1,0 +1,10 @@
+{
+  "platform": "linux",
+  "arch": "x64",
+  "release": "7.0.0-1020-azure",
+  "node": "v24.19.0",
+  "isolation": "sudo",
+  "revision": "bd170e0a873524406406ea93609e1df78b6bb3cc",
+  "pi": "1.11.0",
+  "pnpm": "10.28.2"
+}

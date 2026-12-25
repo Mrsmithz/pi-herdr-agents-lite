@@ -1,0 +1,292 @@
+[
+  {
+    "expected": "Initial request, permitted read and tool continuation retain medium effort",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": "read"
+        },
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [
+        "read"
+      ],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "HTTP 429 retries once without changing the model or high effort",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "high",
+          "roles": [
+            "user"
+          ],
+          "reply": 429
+        },
+        {
+          "model": "alpha",
+          "effort": "high",
+          "roles": [
+            "user"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Provider rejection ends in error without substitution",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": 401
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Resume from a serialized transcript retains context, model, off effort and permissions",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "none",
+          "roles": [
+            "user"
+          ],
+          "reply": "done"
+        },
+        {
+          "model": "alpha",
+          "effort": "none",
+          "roles": [
+            "user",
+            "assistant",
+            "user"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Unknown model, unsupported effort and unrecognized or parent tools fail before sending",
+    "observed": {
+      "requests": [],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Reject model, provider, endpoint and effort changes from Pi request preparation",
+    "observed": {
+      "requests": [],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Recheck policy after tool use, not just at launch",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": "read"
+        }
+      ],
+      "executed": [
+        "read"
+      ],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Deny an auxiliary Pi call without the guarded transport",
+    "observed": {
+      "requests": [],
+      "executed": [],
+      "denied": [
+        "NO_AUXILIARY_FETCH"
+      ],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Reject model and effort drift in serialized requests before fake transport delivery",
+    "observed": {
+      "requests": [],
+      "executed": [],
+      "denied": [
+        "WIRE_POLICY",
+        "WIRE_POLICY",
+        "WIRE_POLICY",
+        "WIRE_POLICY"
+      ],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Deny read with []",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": "read"
+        },
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Deny write with [read]",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": "write"
+        },
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Deny agent_launch with [read]",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": "agent_launch"
+        },
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Deny bash with [read] even when erroneously registered",
+    "observed": {
+      "requests": [
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user"
+          ],
+          "reply": "bash"
+        },
+        {
+          "model": "alpha",
+          "effort": "medium",
+          "roles": [
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "reply": "done"
+        }
+      ],
+      "executed": [],
+      "denied": [],
+      "unplanned": 0
+    },
+    "status": "pass"
+  }
+]
