@@ -1,0 +1,19 @@
+{
+  "name": "offline-engine-prototype",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "check": "tsc --noEmit --skipLibCheck --allowImportingTsExtensions --module nodenext --target es2024 --strict prototype/*.ts",
+    "test": "bash prototype/offline.sh"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

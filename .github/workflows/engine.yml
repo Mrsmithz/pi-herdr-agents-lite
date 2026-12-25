@@ -1,0 +1,43 @@
+name: Offline engine probe
+# Explicitly push a tested commit to this validation ref. No workflow on main.
+on:
+  push:
+    branches: [validate/engine]
+permissions:
+  contents: read
+jobs:
+  probe:
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - name: Prepare locked dependencies
+        run: |
+          test "$(node -p 'process.platform + "-" + process.arch')" = '${{ matrix.target }}'
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm check
+      - name: Run offline in disposable checkout
+        run: corepack pnpm test
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: engine-${{ matrix.target }}
+          path: |
+            .run/environment.json
+            .run/results.json
+          include-hidden-files: true
+          if-no-files-found: error
