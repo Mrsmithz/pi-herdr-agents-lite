@@ -15,6 +15,7 @@ export interface LaunchRequest {
 }
 
 const messages = {
+  INVALID_RESUME: "Resume requires an execution ID and accepts only an optional nonblank message.",
   INVALID_REQUEST: "Launch must be a plain object with only the supported launch fields.",
   INVALID_NAME: "Name must be a nonblank string.",
   INVALID_TASK: "Task must be a nonblank string.",
@@ -118,6 +119,13 @@ function parseWorktree(input: unknown): NonNullable<LaunchRequest["worktree"]> {
   const base = worktree.has("base") ? nonblank(worktree.get("base"), "INVALID_BASE") : "HEAD";
   if (base.trim() !== base || base.startsWith("-") || control.test(base)) throw new LaunchError("INVALID_BASE");
   return { branch, base };
+}
+
+export function parseResume(input: unknown) {
+  const request = fields(input, ["executionId", "message"], "INVALID_RESUME");
+  const executionId = nonblank(request.get("executionId"), "INVALID_RESUME");
+  const message = request.has("message") ? nonblank(request.get("message"), "INVALID_RESUME") : undefined;
+  return { executionId, message };
 }
 
 export function parseLaunch(input: unknown): LaunchRequest {

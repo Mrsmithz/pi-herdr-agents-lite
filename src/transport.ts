@@ -77,7 +77,7 @@ export function pinTransport(options: {
   thinking: ModelThinkingLevel;
   apiKey: string;
   fetch: typeof globalThis.fetch;
-}): { model: Model<'openai-completions'>; stream: StreamFn } {
+}): { model: Model<'openai-completions'>; stream: StreamFn; readonly denied: boolean } {
   const { thinking, apiKey, fetch } = options;
   if (!apiKey.trim()) throw new TransportError('MISSING_AUTH');
   let model: Model<'openai-completions'>;
@@ -88,18 +88,24 @@ export function pinTransport(options: {
   }
   const endpoint = completionsEndpoint(model.baseUrl);
   const effort = wireEffort(model, thinking);
+  let denied = false;
+  function deny() {
+    denied = true;
+    return policyResponse();
+  }
   const guardedFetch: typeof globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : undefined;
-    if (url !== endpoint || init?.method !== 'POST' || !matchesPayload(init.body, model.id, effort)) return policyResponse();
+    if (url !== endpoint || init?.method !== 'POST' || !matchesPayload(init.body, model.id, effort)) return deny();
     const response = await fetch(endpoint, { ...init, redirect: 'error' });
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
       void response.body?.cancel().catch(() => {});
-      return policyResponse();
+      return deny();
     }
     return response;
   };
   const stream: StreamFn = (candidate, context, requestOptions) => {
     if (candidate !== model || (requestOptions?.reasoning ?? 'off') !== thinking) {
+      denied = true;
       throw new TransportError('REQUEST_POLICY');
     }
     try {
@@ -111,8 +117,9 @@ export function pinTransport(options: {
         maxRetries: 1,
       });
     } catch {
+      denied = true;
       throw new TransportError('REQUEST_POLICY');
     }
   };
-  return { model, stream };
+  return { model, stream, get denied() { return denied; } };
 }

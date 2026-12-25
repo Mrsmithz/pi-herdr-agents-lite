@@ -8,25 +8,29 @@ import { paneTools } from './pane-tools.ts';
 const [, , executionId, path] = process.argv;
 if (!path || !executionId || !process.env.HERDR_PANE_ID) throw Error('INVALID_PANE');
 const socket = connect(path);
-const { send, receive } = channel(socket);
 const stop = new AbortController();
-socket.once('close', () => {
+const { send, receive } = channel(socket, () => stop.abort());
+socket.once('close', () => stop.abort());
+stop.signal.addEventListener('abort', () => {
   setTimeout(() => process.kill(process.pid, 'SIGTERM'), 5000).unref();
   setTimeout(() => process.kill(process.pid, 'SIGKILL'), 10_000).unref();
-  stop.abort();
-});
+}, { once: true });
 socket.setTimeout(15_000, () => socket.destroy());
 
 try {
   send({ executionId, pane: process.env.HERDR_PANE_ID, cwd: process.cwd(), ...identify(process.pid) });
   const config = await receive();
   if (!config || typeof config !== 'object' || !('launch' in config) || !('model' in config) ||
-      !('apiKey' in config) || typeof config.apiKey !== 'string') throw Error('INVALID_CONFIG');
+      !('history' in config) || !Array.isArray(config.history) || !('apiKey' in config) || typeof config.apiKey !== 'string') throw Error('INVALID_CONFIG');
   const launch = parseLaunch(config.launch);
   process.env.PI_OFFLINE = '1';
   const start = prepareChild(launch, {
     cwd: process.cwd(), model: config.model as ChildRuntime['model'], apiKey: config.apiKey,
-    fetch: globalThis.fetch, createTool: await paneTools(launch.tools),
+    fetch: globalThis.fetch, createTool: await paneTools(launch.tools), history: config.history,
+    async checkpoint(message) {
+      send({ kind: 'checkpoint', message });
+      if (await receive() !== 'saved') throw Error('CHECKPOINT_FAILED');
+    },
   });
   send('ready');
   if (await receive() !== 'start') throw Error('NOT_AUTHORIZED');

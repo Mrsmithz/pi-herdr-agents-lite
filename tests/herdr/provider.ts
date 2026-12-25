@@ -44,6 +44,25 @@ globalThis.fetch = async (input, init) => {
   }
   trace('request');
   const task = body.messages[0].content;
+  if (task === 'pause after write') {
+    if (body.messages.length === 1) {
+      trace('write');
+      return response('', 'write', { path: 'once.txt', content: 'initial' });
+    }
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') {
+      trace('waiting');
+      request.signal.addEventListener('abort', () => trace('interrupted'));
+      await delay(15_000, undefined, { signal: request.signal });
+    }
+    const history = JSON.stringify(body.messages);
+    if (advertised.join() !== 'write' || !history.includes('Successfully wrote') ||
+        !history.includes('Reassess') || !history.includes('HEAD changed') || !history.includes('finish now')) {
+      return response('lost history or permissions');
+    }
+    return response(history.includes('continued once') ? 'continued twice' : 'continued once');
+  }
+  if (task === 'crash once' && body.messages.length === 1) process.exit(7);
   if (task === 'exercise tools') {
     const results = body.messages.filter((m: { role: string }) => m.role === 'tool');
     const previous = steps[results.length - 1];
@@ -61,7 +80,13 @@ globalThis.fetch = async (input, init) => {
   if (task === 'long shell' && body.messages.length === 1) {
     return response('', 'bash', { command: 'echo $$ > shell.pid; exec sleep 30' });
   }
-  if (task === 'crash') process.exit(7);
+  if (task === 'crash during tool') {
+    const timer = setInterval(() => {
+      if (existsSync('started.txt')) process.exit(7);
+    }, 10);
+    timer.unref();
+    return response('', 'bash', { command: 'echo started > started.txt; sleep 1' });
+  }
   if (task === 'ignore stop') {
     process.on('SIGTERM', () => trace('term'));
     await delay(20_000);

@@ -46,6 +46,16 @@ Both parent and child check the requested tools. `bash` requires `/bin/bash`. `g
 
 Cancelling the run or losing the parent connection aborts the provider request or signals the active tool to stop. If the child stays alive, it sends itself `SIGTERM` after five seconds and `SIGKILL` after ten. This requires a responsive child event loop. The parent never sends a termination signal to a numeric PID. If the child is suspended or exit cannot be verified after cancellation, the result is `uncertain`.
 
-Execution metadata and reports are local to `$PI_CODING_AGENT_DIR/pi-herdr-agents-lite` (default `~/.pi/agent/pi-herdr-agents-lite`). Treat reports as sensitive model output. A report alone cannot complete an execution. Failed and uncertain panes stay open for inspection. Do not automatically retry an uncertain launch. Reload recovery, resumption, worktrees and the Pi tool interface are not implemented yet.
+## Interrupt, recover and resume
+
+`runPane` and `resumePane` return promises for the final result or `uncertain`. Set `runtime.onStarted` to receive `{ assignmentId, executionId }` when the child starts. Use the same trusted Pi `sessionId` for each operation. Pass `runtime.allowedTools` to enforce current permissions in addition to the assignment's original tool list.
+
+- `interruptPane(executionId, runtime)` requests a cooperative stop. Await the original promise to confirm exit. Unlike interruption, aborting the run through its cancellation signal forbids resume.
+- `recoverPane(executionId, runtime)` checks the saved record without launching a child. A module reload in the same process can still reach the original supervisor. After parent loss, recovery needs evidence of child exit. A report alone cannot complete an execution. Failed and uncertain panes stay open for inspection. Do not automatically retry an uncertain launch.
+- `resumePane({ executionId, message }, runtime)` continues the latest eligible execution with the same assignment ID and a new execution ID. The message is optional. The host checks the model, endpoint, effort, tools, checkout identity and Pi history before claiming the next execution. The child must reassess the checkout before continuing. A tool call without a recorded result blocks resume because it may already have changed files.
+
+Pi session history, execution metadata and reports live under `$PI_CODING_AGENT_DIR/pi-herdr-agents-lite` (default `~/.pi/agent/pi-herdr-agents-lite`). Treat this directory as sensitive: prompts, model responses and tool results can include private data. Checksums detect accidental damage, not malicious edits. A crash during a resume claim can require manual investigation rather than risking a second launch.
+
+The tests simulate a module reload, not an interactive Pi reload. Managed worktrees and Pi extension tools are not implemented yet.
 
 [MIT license](LICENSE)

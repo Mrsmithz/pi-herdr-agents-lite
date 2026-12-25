@@ -4,8 +4,11 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-export function channel(socket: Socket) {
+export function channel(socket: Socket, onInterrupt?: () => void) {
   const lines = createInterface({ input: socket });
+  if (onInterrupt) lines.on('line', line => {
+    if (line === '"interrupt"') onInterrupt();
+  });
   const messages = lines[Symbol.asyncIterator]();
   socket.on('error', () => socket.destroy());
   socket.on('close', () => lines.close());
@@ -14,9 +17,11 @@ export function channel(socket: Socket) {
       socket.write(`${JSON.stringify(value)}\n`);
     },
     async receive(): Promise<unknown> {
-      const message = await messages.next();
-      if (message.done) throw Error('CHANNEL_CLOSED');
-      return JSON.parse(message.value);
+      for (;;) {
+        const message = await messages.next();
+        if (message.done) throw Error('CHANNEL_CLOSED');
+        if (!onInterrupt || message.value !== '"interrupt"') return JSON.parse(message.value);
+      }
     },
   };
 }

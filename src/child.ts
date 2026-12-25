@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runAgentLoop, type AgentContext, type AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Model } from '@earendil-works/pi-ai';
+import type { Message, Model } from '@earendil-works/pi-ai';
 import { parseLaunch, type LaunchRequest } from './launch.ts';
 import { pinTransport } from './transport.ts';
 
@@ -13,13 +13,15 @@ export interface ChildRuntime {
   model: Model<'openai-completions'>;
   apiKey: string;
   fetch: typeof globalThis.fetch;
+  history?: Message[];
+  checkpoint?(message: Message): Promise<void>;
   createTool(name: ToolName, cwd: string): ChildTools[number] | undefined;
 }
 
 export type ChildResult =
   | { kind: 'report'; report: string }
   | { kind: 'aborted' }
-  | { kind: 'failed'; code: 'PROVIDER_ERROR' | 'MISSING_REPORT' | 'TOOL_DENIED' };
+  | { kind: 'failed'; code: 'PROVIDER_ERROR' | 'MISSING_REPORT' | 'TOOL_DENIED' | 'REQUEST_POLICY' };
 
 export class ChildError extends Error {
   readonly code: 'UNSUPPORTED_WORKTREE' | 'MODEL_MISMATCH' | 'INVALID_CWD' | 'TOOL_UNAVAILABLE';
@@ -59,10 +61,10 @@ export function prepareChild(input: unknown, runtime: ChildRuntime) {
     if (!tool || tool.name !== name) throw new ChildError('TOOL_UNAVAILABLE');
     return tool;
   });
-  return (signal?: AbortSignal) => execute(launch, tools, pinned, signal);
+  return (signal?: AbortSignal) => execute(launch, tools, pinned, runtime, signal);
 }
 
-async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnType<typeof pinTransport>, signal?: AbortSignal): Promise<ChildResult> {
+async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnType<typeof pinTransport>, runtime: ChildRuntime, signal?: AbortSignal): Promise<ChildResult> {
   if (signal?.aborted) return { kind: 'aborted' };
   const { thinking } = launch;
   const allowed = new Set<string>(launch.tools);
@@ -70,7 +72,7 @@ async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnT
   const prompts: AgentMessage[] = [];
   if (launch.instructions) prompts.push({ role: 'system', content: launch.instructions, timestamp });
   prompts.push({ role: 'user', content: launch.task, timestamp });
-  const messages = await runAgentLoop(prompts, { messages: [], tools }, {
+  const messages = await runAgentLoop(prompts, { messages: runtime.history ?? [], tools }, {
     model: pinned.model,
     reasoning: thinking === 'off' ? undefined : thinking,
     convertToLlm: items => items.filter(m =>
@@ -79,9 +81,17 @@ async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnT
       if (!allowed.has(toolCall.name)) return { block: true, terminate: true, reason: 'TOOL_DENIED' };
     },
     finishTurn: ({ toolResults }) => {
-      if (toolResults.some(result => !allowed.has(result.toolName))) return { action: 'end' };
+      if (signal?.aborted || toolResults.some(result => !allowed.has(result.toolName))) return { action: 'end' };
     },
-  }, () => {}, signal, pinned.stream);
+  }, async event => {
+    if (event.type !== 'message_end' || !runtime.checkpoint) return;
+    const message = event.message;
+    if (message.role === 'toolResult' || (message.role === 'assistant' &&
+        message.stopReason !== 'error' && message.stopReason !== 'aborted')) {
+      await runtime.checkpoint(message);
+    }
+  }, signal, pinned.stream);
+  if (pinned.denied) return { kind: 'failed', code: 'REQUEST_POLICY' };
   const last = messages.at(-1);
   if (signal?.aborted || (last?.role === 'assistant' && last.stopReason === 'aborted')) return { kind: 'aborted' };
   if (messages.some(message => message.role === 'toolResult' && !allowed.has(message.toolName))) {

@@ -153,7 +153,7 @@ test('blocks incompatible wire formats even when Pi reports the level as support
     runtime.model.provider = provider;
     const result = await runChild({ ...launch, model: `${provider}/alpha` }, runtime);
     assert.deepEqual(requests, []);
-    assert.equal(result.kind, 'failed');
+    assert.deepEqual(result, { kind: 'failed', code: 'REQUEST_POLICY' });
   }
 });
 
@@ -170,7 +170,7 @@ test('only off is valid for a non-reasoning model', async () => {
 
 test('rejects a redirect instead of forwarding credentials', async () => {
   const { runtime, requests } = fixture(307, 'unexpected');
-  assert.equal((await runChild(launch, runtime)).kind, 'failed');
+  assert.deepEqual(await runChild(launch, runtime), { kind: 'failed', code: 'REQUEST_POLICY' });
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.redirect, 'error');
 });
