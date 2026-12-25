@@ -2,7 +2,7 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**Development checkout, Linux only.** The package is private. macOS, interactive TUI behavior, live provider access and release readiness are not verified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
+**Development checkout, Linux only.** The package is private. A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. macOS, interactive TUI behavior and release readiness remain unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
 
 ## Try the extension
 
