@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
+import { codexKey } from '../codex.ts';
+import type { Host } from '../../src/api.ts';
+import type { PaneRuntime } from '../../src/supervisor.ts';
+
+export async function checkExtension(runtime: PaneRuntime, paneId: string, until: (test: () => boolean) => Promise<void>) {
+  const { cwd, model, apiKey } = runtime;
+  const originalFetch = globalThis.fetch;
+  const agentDir = process.env.PI_CODING_AGENT_DIR!;
+  process.env.HERDR_PANE_ID = paneId;
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: {
+    fixture: { baseUrl: model.baseUrl, apiKey, api: model.api, models: [model] },
+    codex: { baseUrl: model.baseUrl, apiKey: codexKey, api: 'openai-codex-responses',
+      models: [{ id: 'beta', name: 'Beta', reasoning: true }] },
+  } }));
+  const eventBus = createEventBus();
+  const settingsManager = SettingsManager.inMemory({}, { projectTrusted: true });
+  const request = { name: 'SDK test', task: 'hold', model: 'fixture/alpha', thinking: 'medium', tools: [] };
+  let ack: unknown;
+  const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus,
+    extensionFactories: [pi => pi.registerTool({ name: 'fixture_delegate', label: 'Fixture', description: 'Test delegation',
+      parameters: Type.Object({}), async execute(_id, _params, _signal, _update, ctx) {
+        const outcome = await ctx.executeTool('agent_launch', request);
+        ack = outcome.result.details;
+        return outcome.result;
+      } })],
+    noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    additionalExtensionPaths: [process.cwd()] });
+  await loader.reload();
+  assert.deepEqual(loader.getExtensions().errors, []);
+  const { session } = await createAgentSession({ cwd, agentDir, model, resourceLoader: loader, settingsManager,
+    sessionManager: SessionManager.inMemory(cwd) });
+  const errors: unknown[] = [];
+  const lookup = () => {
+    const replies: Host[] = [];
+    eventBus.emit('pi-herdr-agents-lite:request', { apiVersion: 1, requires: ['resume'], respond: ({ api }: { api: Host }) => replies.push(api) });
+    assert.equal(replies.length, 1);
+    return replies[0]!;
+  };
+  const run = async (name: string, params: unknown) => {
+    const ctx = session.extensionRunner.createToolContext('parent_call', undefined);
+    const tool = session.getToolDefinition(name);
+    assert.ok(tool && session.getCallableToolNames().includes(name));
+    return (await tool.execute('parent_call', params, undefined, undefined, ctx)).details;
+  };
+  try {
+    await session.bindExtensions({ onError: error => errors.push(error) });
+    const tools = session.getAllTools().filter(tool => tool.name.startsWith('agent_'));
+    assert.equal(tools.length, 8);
+    assert.ok(tools.every(tool => tool.exposure === 'deferred' && !session.getActiveToolNames().includes(tool.name)));
+    const first = lookup();
+    assert.deepEqual(first.list(), []);
+    let requests = 0;
+    globalThis.fetch = async (input, init) => {
+      const outgoing = new Request(input, init);
+      assert.equal(outgoing.url, 'https://fixture.invalid/v1/chat/completions');
+      const call = ++requests === 1;
+      const delta = call ? { tool_calls: [{ index: 0, id: 'parent_call', type: 'function',
+        function: { name: 'fixture_delegate', arguments: '{}' } }] } : { content: 'ack' };
+      const event = { choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] };
+      return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    };
+    await assert.rejects(first.launch({ ...request, model: 'fixture/unavailable', thinking: 'medium' }), { code: 'MODEL_UNAVAILABLE' });
+    const rejected = await run('agent_launch', { ...request, model: 'fixture/unavailable' });
+    assert.deepEqual(rejected, { error: { code: 'MODEL_UNAVAILABLE', message: 'Model unavailable.' } });
+    await session.prompt('Delegate the fixture.');
+    assert.equal(requests, 2);
+    assert.ok(ack && typeof ack === 'object' && 'state' in ack && ack.state === 'starting' &&
+      'executionId' in ack && typeof ack.executionId === 'string', JSON.stringify(ack));
+    const { executionId } = ack;
+    await until(() => first.result(executionId).state === 'running');
+    await session.reload();
+    assert.throws(() => first.list(), { code: 'SESSION_MISMATCH' });
+    const reloaded = lookup();
+    assert.equal(reloaded.list()[0]?.executionId, executionId);
+    const stopping = await run('agent_interrupt', { executionId });
+    assert.ok(stopping && typeof stopping === 'object' && 'state' in stopping && stopping.state === 'stopping');
+    await until(() => requests > 2 && !session.isStreaming);
+    const result = await run('agent_result', { executionId });
+    assert.ok(result && typeof result === 'object' && 'outcome' in result && result.outcome === 'interrupted');
+    assert.deepEqual(result, reloaded.result(executionId));
+    await session.reload();
+    assert.deepEqual(await run('agent_list', {}), []);
+    assert.equal(requests, 3);
+    assert.equal(session.messages.filter(m => m.role === 'custom' && m.customType === 'pi-herdr-agents-lite').length, 1);
+    const host = lookup();
+    const codex = await host.launch({ ...request, task: 'Read only', model: 'codex/beta', thinking: 'medium', tools: ['read'] });
+    await until(() => host.result(codex.executionId).state === 'finished' && !session.isStreaming);
+    const answer = await run('agent_result', { executionId: codex.executionId });
+    assert.ok(answer && typeof answer === 'object' && 'report' in answer && answer.report === 'done', JSON.stringify(answer));
+    assert.equal(requests, 4);
+    assert.deepEqual(errors, []);
+  } finally {
+    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    session.dispose();
+    globalThis.fetch = originalFetch;
+    delete process.env.HERDR_PANE_ID;
+  }
+}

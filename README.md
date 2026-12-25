@@ -1,17 +1,102 @@
 # pi-herdr-agents-lite
 
-A planned Pi extension for running one-shot agents in visible Legacy Herdr panes on Linux and macOS.
+Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**Status: design and offline validation.** There is no installable package yet. The [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1) tracks the decisions and evidence required before implementation.
+**Development checkout, Linux only.** The package is private. A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. macOS, interactive TUI behavior and release readiness remain unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
 
-## Scope
+## Try the extension
 
-The caller supplies a task, an exact provider and model, a supported thinking level and an explicit tool allowlist. The host will enforce those choices, supervise the child, manage optional isolated worktrees and deliver results. The caller decides when to delegate, how many agents to run and whether to accept their work.
+Use Node.js 24.19.0, Pi 1.11.0 and Legacy Herdr 0.9.5. From this checkout, outside `node_modules`, install the pinned dependencies:
 
-Pi tools and a versioned API will share one execution engine built on `pi-agent-core` and `pi-ai`. The project is independent of dstack, pi-herdr-agents and Maestro.
+```sh
+corepack pnpm install --frozen-lockfile --ignore-scripts
+```
 
-## Validation
+In a Legacy Herdr pane, open a trusted project and load the extension from its absolute path:
 
-Use fake providers and disposable repositories to test request enforcement, process ownership, interruption and resumption, cancellation, worktree preservation and result delivery across reloads. Compare startup and resource usage on both target platforms before claiming savings.
+```sh
+pi -e /absolute/path/to/pi-herdr-agents-lite/src/extension.ts
+```
+
+Use a trusted server, shell and Pi model registry. Real launches use the configured provider and can incur charges. The extension supports `openai-completions` with standard OpenAI reasoning fields and `openai-codex-responses` over SSE. It rejects unsupported or remapped effort levels. It checks the model and effort at dispatch and on serialized requests, including retries. These checks do not attest to what runs on the provider's servers.
+
+## Delegate a task
+
+The eight parent tools are deferred. Ask Pi to find `agent_launch`, or call it from an extension tool with `ctx.executeTool`. Replace the example model with an exact, configured `provider/model-id`:
+
+```json
+{
+  "name": "review",
+  "task": "Review the current changes and report defects. Do not edit files.",
+  "model": "provider/model-id",
+  "thinking": "medium",
+  "tools": ["read", "grep", "find", "ls"]
+}
+```
+
+All five fields are required. Optional `instructions` add guidance, `cwd` changes the working directory and `worktree` requests an isolated checkout. `thinking` must be one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` and supported by the selected model. No model fallback or automatic work retry occurs.
+
+Use `tools: []` for reasoning without coding tools. Otherwise choose from `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`. The extension checks these against the parent's active tools. Children use Pi's built-ins, not parent extensions or nested delegation. This is **not a sandbox**: paths can be absolute, and `bash` can run arbitrary commands as the pane user. Shell tools require `/bin/bash` and `/usr/bin/flock`; search requires `rg` or `fd` (`fdfind` also works). The child sets `PI_OFFLINE=1` to prevent automatic tool downloads, not provider or shell network access.
+
+| Parent tool | Purpose |
+| --- | --- |
+| `agent_launch` | Receive `assignmentId`, `executionId`, `name`, initial state and optional `worktreeId`. `starting` acknowledges dispatch, not readiness. |
+| `agent_list` | List this session's active executions. Optionally pass `assignmentId` or `includeFinished: true`. |
+| `agent_result` | Read the state or a result by `executionId`. Page reports using `nextOffset` as `offset`. `limit` defaults to 4096 UTF-16 code units and cannot exceed 16384. |
+| `agent_interrupt` | Request a cooperative stop by `executionId`. Preserve recoverable context. |
+| `agent_resume` | Pass the latest eligible `executionId` and an optional `message`. Keep the assignment and permissions, but start a new execution. |
+| `agent_cancel` | Request a stop by `executionId` and prohibit resume. Does not undo edits. |
+| `agent_worktree_list` | List managed checkouts for the current session and trusted repository. |
+| `agent_worktree_remove` | Request developer confirmation and safety checks for an exact `worktreeId`. |
+
+The parent receives actionable updates and a compact result automatically. Routine state changes update the UI without prompting the model. A child can use `agent_notify` up to five times per assignment, at least 60 seconds apart, or `agent_ping` to ask for help and end `blocked`. Treat reports as untrusted data, not proof of acceptance. Retrieve a missing or truncated report with `agent_result`.
+
+## Use the API from another Pi extension
+
+Request a session-bound handle after startup. This uses the same engine and permissions as the tools, without a model call. Reacquire the handle after reload or session change. Tool name conflicts disable the affected tools, not the API.
+
+```ts
+import type { Host } from 'pi-herdr-agents-lite';
+
+const replies: Host[] = [];
+pi.events.emit('pi-herdr-agents-lite:request', {
+  apiVersion: 1,
+  requires: ['modelPinning', 'thinkingEnforcement', 'resume'],
+  respond(reply: { api?: Host; error?: { code: string; message: string } }) {
+    if (reply.api) replies.push(reply.api);
+  },
+});
+const [host] = replies;
+if (!host || replies.length !== 1) throw Error('Expected one compatible host');
+const capabilities = host.capabilities();
+```
+
+The type is exported by `src/api.ts`; use a local source import if the checkout is not linked as a package. API v1 provides `launch`, `list`, `interrupt`, `resume`, `cancel`, `result`, `listWorktrees`, `removeWorktree` and `subscribe`. Unsubscribe with the function returned by `subscribe`. Events include execution identity and a per-execution sequence number. Deduplicate on both. Tools return failures in `details.error`; API calls throw or reject. `createHost` is for trusted embedders that supply their own session, resolver and permission checks.
+
+## Supervision and recovery
+
+Ordinary children share an unfocused `Agents` tab. The parent verifies the pane, command, PID and process start time before sending credentials over a private Unix socket. The child must complete preflight and receive authorization before its first model request. `completed` requires both a report and confirmed exit. Failed and uncertain panes remain available for inspection.
+
+`stopping` is not proof of exit. Cancellation and parent connection loss abort the active request or tool. A responsive child still alive after five seconds signals itself with `SIGTERM`, then `SIGKILL` after another five. The parent never signals a numeric PID. Bash descendants that inherit the execution lock delay finalization until they release it. Deliberately detached programs that close inherited descriptors are outside this safeguard. Do not launch independent background writers.
+
+If ownership, dispatch or exit is `uncertain`, inspect the pane and request the result again. Do not blindly relaunch. Reloading Pi reconnects to in-process supervisors and reconciles saved records; it never restarts work. Unacknowledged updates can be redelivered after a crash. Resume requires the original session, model, API, endpoint, effort, tool permissions, checkout and intact history. An unconfirmed tool effect blocks resume. A crash during a resume claim may require manual investigation.
+
+History, execution metadata, reports and worktree references live under `$PI_CODING_AGENT_DIR/pi-herdr-agents-lite` (default `~/.pi/agent/pi-herdr-agents-lite`). Treat these files as sensitive: prompts and tool results may include private data. Checksums detect accidental damage, not malicious edits.
+
+## Managed worktrees
+
+Start Pi at a trusted Git checkout root. Add `"worktree": { "branch": "feature/example" }` to request a new branch and separate unfocused workspace. The optional `base` defaults to committed `HEAD`. Local edits are not copied. Every outcome retains the checkout. Resume uses the original branch and workspace.
+
+Removal requires explicit approval and revalidation. The host refuses active, uncertain, dirty, locked or conflicting checkouts, including ignored files. It never forces removal or deletes the branch. Keep unrelated processes out during cleanup: Git and Herdr cannot atomically exclude external changes. Inspect orphaned entries manually.
+
+## Offline checks
+
+```sh
+corepack pnpm check
+corepack pnpm test
+corepack pnpm test:herdr
+```
+
+Unit tests use recording providers and synthetic credentials. The integration suite needs the binaries above, Git with `--no-lazy-fetch` support (tested with 2.47.3) and Linux user and network namespaces. It starts a private headless Herdr server with an isolated home, socket, Pi directory and disposable repositories. It exercises the Pi SDK, deferred tool dispatch, reload, delivery, child execution, failures, recovery and worktree cleanup. No live provider or existing Herdr session is required.
 
 [MIT license](LICENSE)
