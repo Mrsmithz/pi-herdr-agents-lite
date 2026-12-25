@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { normalizeContext } from '@earendil-works/pi-ai';
+import { obj } from '@earendil-works/pi-schema';
+import { runChild, type ChildRuntime } from '../src/child.ts';
+import { pinTransport } from '../src/transport.ts';
+
+const launch = { name: 'review', task: 'Read the fixture', instructions: 'Report the result',
+  model: 'fixture/alpha', thinking: 'medium', tools: ['read'] };
+
+function fixture(...responses: (string | number)[]) {
+  const requests: Request[] = [];
+  const effects: string[] = [];
+  const runtime: ChildRuntime = {
+    cwd: process.cwd(),
+    model: { api: 'openai-completions', provider: 'fixture', id: 'alpha', name: 'Alpha',
+      baseUrl: 'https://fixture.invalid/v1', reasoning: true, input: ['text'],
+      thinkingLevelMap: { off: 'none' }, contextWindow: 8192, maxTokens: 512,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+    apiKey: 'synthetic',
+    async fetch(input, init) {
+      const request = new Request(input, init);
+      requests.push(request);
+      const reply = responses.shift();
+      if (typeof reply !== 'string') {
+        return Response.json({ error: { message: 'synthetic secret' } },
+          { status: reply ?? 400, headers: { 'retry-after-ms': '1' } });
+      }
+      const call = reply.startsWith('tool:');
+      const delta = call ? { tool_calls: [{ index: 0, id: 'call1', type: 'function',
+        function: { name: reply.slice(5), arguments: '{}' } }] } : { content: reply };
+      const event = { choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] };
+      return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream' } });
+    },
+    createTool(name, cwd) {
+      return { name, label: name, description: 'fixture', parameters: obj({}), async execute() {
+        effects.push(name);
+        return { content: [{ type: 'text', text: readFileSync(join(cwd, 'sample'), 'utf8') }], details: {} };
+      } };
+    },
+  };
+  return { requests, effects, runtime };
+}
+
+test('runs a permitted read and pins the serialized model and effort through retry and continuation', async t => {
+  const { requests, effects, runtime } = fixture(429, 'tool:read', 'correct');
+  runtime.cwd = mkdtempSync(join(tmpdir(), 'lite-'));
+  t.after(() => rmSync(runtime.cwd, { recursive: true, force: true }));
+  writeFileSync(join(runtime.cwd, 'sample'), 'fixture contents');
+  const result = runChild(launch, runtime);
+  runtime.model.id = 'changed-after-launch';
+  assert.deepEqual(await result, { kind: 'report', report: 'correct' });
+  assert.equal(requests.length, 3);
+  assert.deepEqual(effects, ['read']);
+  for (const request of requests) {
+    assert.equal(request.url, 'https://fixture.invalid/v1/chat/completions');
+    assert.equal(request.method, 'POST');
+    assert.equal(request.redirect, 'error');
+    const body = await request.json();
+    assert.equal(body.model, 'alpha');
+    assert.equal(body.reasoning_effort, 'medium');
+    assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name), ['read']);
+    assert.equal(body.messages[0].content, launch.instructions);
+    assert.equal(body.messages[1].content, launch.task);
+    if (request === requests.at(-1)) assert.match(JSON.stringify(body.messages.at(-1)), /fixture contents/);
+  }
+});
+
+test('rejects invalid plans before any send or execution', async () => {
+  const { runtime, effects, requests } = fixture();
+  for (const [change, code] of [
+    [{ thinking: 'max' }, 'UNSUPPORTED_THINKING'],
+    [{ model: 'fixture/al' }, 'MODEL_MISMATCH'],
+    [{ model: 'other/alpha' }, 'MODEL_MISMATCH'],
+    [{ cwd: './package.json' }, 'INVALID_CWD'],
+    [{ worktree: { branch: 'try' } }, 'UNSUPPORTED_WORKTREE'],
+  ] as const) await assert.rejects(runChild({ ...launch, ...change }, runtime), { code });
+  const remapped = { ...runtime.model, thinkingLevelMap: { medium: 'low' } };
+  await assert.rejects(runChild(launch, { ...runtime, model: remapped }), { code: 'UNSUPPORTED_THINKING' });
+  await assert.rejects(runChild(launch, { ...runtime, apiKey: '' }), { code: 'MISSING_AUTH' });
+  await assert.rejects(runChild(launch, { ...runtime, createTool: () => undefined }), { code: 'TOOL_UNAVAILABLE' });
+  await assert.rejects(runChild(launch, { ...runtime, model: { ...runtime.model, baseUrl: 'http://insecure.invalid' } }), { code: 'INVALID_ENDPOINT' });
+  assert.deepEqual(requests, []);
+  assert.deepEqual(effects, []);
+});
+
+for (const denied of ['read', 'bash', 'agent_launch']) {
+  test(`an empty allowlist blocks ${denied} without a follow-up request`, async () => {
+    const { runtime, effects, requests } = fixture(`tool:${denied}`, 'false success');
+    assert.deepEqual(await runChild({ ...launch, tools: [] }, runtime), { kind: 'failed', code: 'TOOL_DENIED' });
+    assert.deepEqual(effects, []);
+    assert.equal(requests.length, 1);
+  });
+}
+
+test('does not send after cancellation or leak provider errors', async () => {
+  const { runtime, requests } = fixture(401);
+  assert.deepEqual(await runChild(launch, runtime, AbortSignal.abort()), { kind: 'aborted' });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await runChild(launch, runtime), { kind: 'failed', code: 'PROVIDER_ERROR' });
+  assert.equal(requests.length, 1);
+});
+
+test('requires nonempty final text and sends the explicit off mapping', async () => {
+  const { runtime, requests } = fixture('  ');
+  assert.deepEqual(await runChild({ ...launch, thinking: 'off' }, runtime), { kind: 'failed', code: 'MISSING_REPORT' });
+  assert.equal((await requests[0]?.json()).reasoning_effort, 'none');
+});
+
+test('rejects a different model or changed effort at dispatch', () => {
+  const { runtime, requests } = fixture();
+  const { stream, model } = pinTransport({ ...runtime, thinking: 'medium' });
+  const context = normalizeContext({ messages: [] });
+  assert.throws(() => stream({ ...model, id: 'beta' }, context, { reasoning: 'medium' }), { code: 'REQUEST_POLICY' });
+  assert.throws(() => stream(model, context, { reasoning: 'high' }), { code: 'REQUEST_POLICY' });
+  assert.deepEqual(requests, []);
+});
+
+test('blocks incompatible wire formats even when Pi reports the level as supported', async () => {
+  for (const provider of ['openrouter', 'xai']) {
+    const { runtime, requests } = fixture('should never arrive');
+    runtime.model.provider = provider;
+    const result = await runChild({ ...launch, model: `${provider}/alpha` }, runtime);
+    assert.deepEqual(requests, []);
+    assert.equal(result.kind, 'failed');
+  }
+});
+
+test('only off is valid for a non-reasoning model', async () => {
+  const { runtime, requests } = fixture('answer');
+  runtime.model.reasoning = false;
+  delete runtime.model.thinkingLevelMap;
+  await assert.rejects(runChild(launch, runtime), { code: 'UNSUPPORTED_THINKING' });
+  const result = await runChild({ ...launch, thinking: 'off' }, runtime);
+  assert.deepEqual(result, { kind: 'report', report: 'answer' });
+  assert.equal(requests.length, 1);
+  assert.equal('reasoning_effort' in await requests[0]?.json(), false);
+});
+
+test('rejects a redirect instead of forwarding credentials', async () => {
+  const { runtime, requests } = fixture(307, 'unexpected');
+  assert.equal((await runChild(launch, runtime)).kind, 'failed');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.redirect, 'error');
+});
+
+test('propagates cancellation to an in-flight provider request', { timeout: 3000 }, async () => {
+  const { runtime } = fixture();
+  const controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  runtime.fetch = async (input, init) => {
+    const { signal } = new Request(input, init);
+    signals.push(signal);
+    controller.abort();
+    signal.throwIfAborted();
+    return Response.error();
+  };
+  assert.deepEqual(await runChild(launch, runtime, controller.signal), { kind: 'aborted' });
+  assert.deepEqual(signals.map(signal => signal.aborted), [true]);
+});
