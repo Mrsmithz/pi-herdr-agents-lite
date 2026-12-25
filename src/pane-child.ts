@@ -2,6 +2,8 @@ import { connect } from 'node:net';
 import { channel } from './channel.ts';
 import { prepareChild, type ChildRuntime } from './child.ts';
 import { identify } from './identity.ts';
+import { parseLaunch } from './launch.ts';
+import { paneTools } from './pane-tools.ts';
 
 const [, , executionId, path] = process.argv;
 if (!path || !executionId || !process.env.HERDR_PANE_ID) throw Error('INVALID_PANE');
@@ -20,9 +22,11 @@ try {
   const config = await receive();
   if (!config || typeof config !== 'object' || !('launch' in config) || !('model' in config) ||
       !('apiKey' in config) || typeof config.apiKey !== 'string') throw Error('INVALID_CONFIG');
-  const start = prepareChild(config.launch, {
+  const launch = parseLaunch(config.launch);
+  process.env.PI_OFFLINE = '1';
+  const start = prepareChild(launch, {
     cwd: process.cwd(), model: config.model as ChildRuntime['model'], apiKey: config.apiKey,
-    fetch: globalThis.fetch, createTool: () => undefined,
+    fetch: globalThis.fetch, createTool: await paneTools(launch.tools),
   });
   send('ready');
   if (await receive() !== 'start') throw Error('NOT_AUTHORIZED');

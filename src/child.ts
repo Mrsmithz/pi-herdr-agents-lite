@@ -1,18 +1,19 @@
 import { realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { runAgentLoop, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
+import { runAgentLoop, type AgentContext, type AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Model } from '@earendil-works/pi-ai';
 import { parseLaunch, type LaunchRequest } from './launch.ts';
 import { pinTransport } from './transport.ts';
 
 type ToolName = LaunchRequest['tools'][number];
+type ChildTools = NonNullable<AgentContext['tools']>;
 
 export interface ChildRuntime {
   cwd: string;
   model: Model<'openai-completions'>;
   apiKey: string;
   fetch: typeof globalThis.fetch;
-  createTool(name: ToolName, cwd: string): AgentTool | undefined;
+  createTool(name: ToolName, cwd: string): ChildTools[number] | undefined;
 }
 
 export type ChildResult =
@@ -61,7 +62,7 @@ export function prepareChild(input: unknown, runtime: ChildRuntime) {
   return (signal?: AbortSignal) => execute(launch, tools, pinned, signal);
 }
 
-async function execute(launch: LaunchRequest, tools: AgentTool[], pinned: ReturnType<typeof pinTransport>, signal?: AbortSignal): Promise<ChildResult> {
+async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnType<typeof pinTransport>, signal?: AbortSignal): Promise<ChildResult> {
   if (signal?.aborted) return { kind: 'aborted' };
   const { thinking } = launch;
   const allowed = new Set<string>(launch.tools);
@@ -72,7 +73,8 @@ async function execute(launch: LaunchRequest, tools: AgentTool[], pinned: Return
   const messages = await runAgentLoop(prompts, { messages: [], tools }, {
     model: pinned.model,
     reasoning: thinking === 'off' ? undefined : thinking,
-    convertToLlm: items => items,
+    convertToLlm: items => items.filter(m =>
+      m.role === 'system' || m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult'),
     beforeToolCall: async ({ toolCall }) => {
       if (!allowed.has(toolCall.name)) return { block: true, terminate: true, reason: 'TOOL_DENIED' };
     },

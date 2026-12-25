@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { prepareChild, runChild, type ChildRuntime } from '../src/child.ts';
+import { paneTools } from '../src/pane-tools.ts';
 import { pinTransport } from '../src/transport.ts';
 
 const launch = { name: 'review', task: 'Read the fixture', instructions: 'Report the result',
@@ -68,6 +69,23 @@ test('runs a permitted read and pins the serialized model and effort through ret
     assert.equal(body.messages[1].content, launch.task);
     if (request === requests.at(-1)) assert.match(JSON.stringify(body.messages.at(-1)), /fixture contents/);
   }
+});
+
+test('pane tools use the selected directory and never widen the original allowlist', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'lite-tools-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, 'sample'), 'local file');
+  const tools: ('read' | 'write')[] = ['read'];
+  const factory = paneTools(tools);
+  tools.push('write');
+  const createTool = await factory;
+  assert.equal(createTool('write', cwd), undefined);
+  assert.equal(createTool('bash', cwd), undefined);
+  assert.equal((await paneTools([]))('read', cwd), undefined);
+  const read = createTool('read', cwd);
+  assert.ok(read);
+  const result = await read.execute('call', { path: 'sample' });
+  assert.deepEqual(result.content, [{ type: 'text', text: 'local file' }]);
 });
 
 test('prepares a validated child without starting a provider request', async () => {

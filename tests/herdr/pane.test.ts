@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LegacyPanes, type Pane } from '../../src/legacy.ts';
-import { observe } from '../../src/identity.ts';
+import { identify, observe } from '../../src/identity.ts';
 import { runPane, type PaneRuntime } from '../../src/supervisor.ts';
 
 const root = process.env.XDG_RUNTIME_DIR!;
@@ -29,7 +29,7 @@ async function until(check: () => boolean, timeout = 6000) {
 
 const launch = { name: 'read only', task: 'wait for exit', model: 'fixture/alpha', thinking: 'medium', tools: [] };
 
-test('private Legacy server supervises real Pi children', { timeout: 35_000 }, async t => {
+test('private Legacy server supervises real Pi children', { timeout: 50_000 }, async t => {
   mkdirSync(cwd);
   const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
     ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,
@@ -49,8 +49,20 @@ test('private Legacy server supervises real Pi children', { timeout: 35_000 }, a
       baseUrl: 'https://fixture.invalid/v1', reasoning: true, input: ['text'],
       contextWindow: 8192, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
   };
-  await assert.rejects(runPane({ ...launch, tools: ['bash'] }, runtime), { code: 'TOOL_UNAVAILABLE' });
-  assert.equal(list().length, 1);
+  await t.test('preflight rejects unknown tools and unavailable search binaries without creating a pane', async () => {
+    await assert.rejects(runPane({ ...launch, tools: ['agent_launch'] }, runtime), { code: 'UNKNOWN_TOOL' });
+    const bin = join(root, 'pi', 'bin');
+    mkdirSync(bin);
+    for (const [tool, binary] of [['grep', 'rg'], ['find', 'fd']] as const) {
+      const path = join(bin, binary);
+      writeFileSync(path, '', { mode: 0o600 });
+      await assert.rejects(runPane({ ...launch, tools: [tool] }, runtime), { code: 'TOOL_UNAVAILABLE' });
+      unlinkSync(path);
+    }
+    assert.equal(list().length, 1);
+    assert.equal(existsSync(data), false);
+    assert.equal(traces(), '');
+  });
   const control = new AbortController();
   const held = runPane({ ...launch, task: 'hold' }, runtime, control.signal);
   const delayed = runPane(launch, runtime);
@@ -110,11 +122,42 @@ test('private Legacy server supervises real Pi children', { timeout: 35_000 }, a
   await ownerExit;
   await until(() => observe(orphan.child) === 'exited', 14_000);
   assert.ok(traces().includes(`${abandoned} term`));
+  const checkout = join(cwd, 'project');
+  execFileSync('git', ['init', '-q', checkout]);
+  await t.test('all seven tools run in the requested checkout and return results to Pi', async () => {
+    const tools = ['read', 'bash', 'find', 'write', 'edit', 'grep', 'ls'];
+    const result = await runPane({ ...launch, cwd: 'project', task: 'exercise tools', tools }, runtime);
+    assert.ok(result.state === 'finished' && result.outcome === 'completed', JSON.stringify(result));
+    assert.equal(result.report, 'all tools ran');
+    assert.equal(read(join(checkout, 'sample.txt')), 'after');
+    assert.equal(existsSync(join(cwd, 'sample.txt')), false);
+    assert.equal(list().length, 3);
+  });
+  await t.test('cancellation reaches a running shell command', async () => {
+    const abort = new AbortController();
+    const run = runPane({ ...launch, cwd: 'project', task: 'long shell', tools: ['bash'] }, runtime, abort.signal);
+    const pidFile = join(checkout, 'shell.pid');
+    await until(() => existsSync(pidFile) && Boolean(read(pidFile).trim()));
+    const shell = identify(Number(read(pidFile)));
+    abort.abort();
+    const result = await run;
+    assert.ok(result.state === 'finished' && result.outcome === 'cancelled');
+    assert.equal(observe(shell), 'exited');
+  });
+  await t.test('a read-only child cannot execute a write or continue after denial', async () => {
+    const denied = await runPane({ ...launch, cwd: 'project', task: 'denied write', tools: ['read'] }, runtime);
+    assert.ok(denied.state === 'finished' && denied.outcome === 'failed');
+    assert.deepEqual(traces().split('\n').filter(line => line.startsWith(denied.executionId)), [
+      `${denied.executionId} request`, `${denied.executionId} attempt-write`,
+    ]);
+    assert.equal(existsSync(join(checkout, 'forbidden')), false);
+    assert.equal(existsSync(join(cwd, 'forbidden')), false);
+  });
   const before = traces();
   writeFileSync(join(root, 'wrong-pane'), '');
   const unknown = await runPane(launch, runtime);
   assert.equal(unknown.state, 'uncertain');
   assert.equal(traces(), before);
-  assert.equal(list().length, 4);
+  assert.equal(list().length, 5);
   assert.equal(existsSync(join(results, `${unknown.executionId}.json`)), false);
 });

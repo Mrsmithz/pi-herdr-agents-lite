@@ -9,6 +9,7 @@ import { directory, prepareChild, type ChildRuntime } from './child.ts';
 import { identify, observe, type Identity } from './identity.ts';
 import { parseLaunch } from './launch.ts';
 import { LegacyPanes, owns, type Pane } from './legacy.ts';
+import { paneTools } from './pane-tools.ts';
 
 export interface PaneRuntime extends Pick<ChildRuntime, 'cwd' | 'model' | 'apiKey'> {
   sessionId: string;
@@ -61,7 +62,7 @@ export async function runPane(input: unknown, runtime: PaneRuntime, signal?: Abo
   const cwd = directory(runtime.cwd, launch.cwd);
   launch.cwd = cwd;
   const model = structuredClone(runtime.model);
-  prepareChild(launch, { cwd, model, apiKey, fetch, createTool: () => undefined });
+  prepareChild(launch, { cwd, model, apiKey, fetch, createTool: await paneTools(launch.tools) });
   signal?.throwIfAborted();
 
   const ids = { assignmentId: randomUUID(), executionId: randomUUID() };
