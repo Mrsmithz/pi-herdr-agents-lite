@@ -14,7 +14,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: linux-x64
-          - os: macos-15
+          - os: macos-26
             target: darwin-arm64
     runs-on: ${{ matrix.os }}
     steps:
@@ -31,7 +31,9 @@ jobs:
           corepack pnpm install --frozen-lockfile --ignore-scripts
           corepack pnpm check
       - name: Run offline in disposable checkout
-        run: corepack pnpm test
+        run: |
+          if [[ $RUNNER_OS == macOS ]]; then sw_vers; fi
+          corepack pnpm test
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
