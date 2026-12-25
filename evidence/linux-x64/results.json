@@ -1,0 +1,69 @@
+[
+  {
+    "expected": "Two real children share Agents without changing server focus; reconcile lost replies and deliver once",
+    "observed": {
+      "launches": 2,
+      "focusedParent": true,
+      "mismatchedStopRefused": true,
+      "reportBytes": 65536,
+      "deliveries": 1
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Cooperative interruption, explicit resume, blocked help and assignment-scoped notification limits",
+    "observed": {
+      "steps": [
+        1,
+        2,
+        3
+      ],
+      "notices": [
+        0,
+        60000,
+        120000,
+        180000,
+        240000
+      ],
+      "outcomes": [
+        "interrupted",
+        "blocked",
+        "completed"
+      ]
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Crash preserves progress; missing checkpoint prevents resume; lost owner stops its child",
+    "observed": {
+      "crash": "failed",
+      "missingCheckpoint": "refused",
+      "ownerDeath": "confirmed child exit"
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Uncertain identity prevents stop; unexpected pane closure is not a successful result",
+    "observed": {
+      "identityMismatch": "uncertain",
+      "stopIssued": false,
+      "paneLoss": "failed after confirmed exit"
+    },
+    "status": "pass"
+  },
+  {
+    "expected": "Worktree uses committed state, survives completion, refuses unsafe removal and retains its branch",
+    "observed": {
+      "isolated": true,
+      "retained": true,
+      "refused": [
+        "active",
+        "unauthorized",
+        "dirty",
+        "locked"
+      ],
+      "branchPreserved": true
+    },
+    "status": "pass"
+  }
+]

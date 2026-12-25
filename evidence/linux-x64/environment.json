@@ -1,0 +1,9 @@
+{
+  "platform": "linux",
+  "arch": "x64",
+  "kernel": "7.0.0-1020-azure",
+  "node": "v24.19.0",
+  "herdr": "herdr 0.9.5",
+  "git": "git version 2.56.1",
+  "revision": "80fb873b6646adff51b04ca19faa143c5b8155d2"
+}

@@ -1,0 +1,9 @@
+{
+  "platform": "linux",
+  "arch": "x64",
+  "kernel": "6.18.33.2-microsoft-standard-WSL2",
+  "node": "v24.19.0",
+  "herdr": "herdr 0.9.5",
+  "git": "git version 2.47.3",
+  "revision": "80fb873b6646adff51b04ca19faa143c5b8155d2"
+}
