@@ -22,13 +22,13 @@ corepack pnpm test
 
 The tests run the Pi agent loop with an in-memory provider. They need no provider credentials or running Herdr server.
 
-`runChild` in `src/child.ts` runs one task inside the caller's process. The host supplies a trusted model, credential, transport and tool factory separately from the launch request. This first version supports the standard OpenAI-compatible chat completions format. It rejects worktree requests until the supervisor can create and verify a checkout.
+`runChild` in `src/child.ts` runs one task inside the caller's process. The host supplies a trusted model, credential, transport and tool factory separately from the launch request. This first version supports the standard OpenAI-compatible chat completions format. For managed worktrees, use `runPane` instead. The in-process child cannot create a checkout.
 
 A returned report is model output. It does not prove child process termination or task acceptance. Tool selection restricts which callbacks Pi can invoke. It does not sandbox shell commands.
 
 ## Run the Linux pane checks
 
-The integration test needs Legacy Herdr 0.9.5, Git, `rg` and `fd` (or `fdfind`) on `PATH`, `/bin/bash` and unprivileged user and network namespaces. Run:
+The integration test needs Legacy Herdr 0.9.5, Git with `--no-lazy-fetch` support (tested with 2.47.3), `rg` and `fd` (or `fdfind`) on `PATH`, `/bin/bash` and unprivileged user and network namespaces. Run:
 
 ```sh
 corepack pnpm test:herdr
@@ -38,7 +38,7 @@ This starts a private headless server with an isolated home, socket and Pi direc
 
 ## Run a child in a pane
 
-`runPane` in `src/supervisor.ts` currently supports Linux and ordinary checkouts only. Share a `LegacyPanes` instance within a workspace. Use a trusted local server and shell. The parent sends the launch and credential over a private Unix socket after checking the pane, command, PID and start time. The child must finish preflight and receive permission to start before contacting the provider.
+`runPane` in `src/supervisor.ts` currently supports Linux only. Share a `LegacyPanes` instance within a workspace. Use a trusted local server and shell. The parent sends the launch and credential over a private Unix socket after checking the pane, command, PID and start time. The child must finish preflight and receive permission to start before contacting the provider.
 
 Pass `tools: []` for no coding tools, or list the Pi built-ins the child may use: `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`. For example, `tools: ['read', 'grep', 'find', 'ls']` omits file mutation and shell tools. The child loads no extension tools. Relative paths use the requested working directory. This is not filesystem isolation: absolute paths can reach other directories and `bash` can run arbitrary commands with the pane user's permissions.
 
@@ -56,6 +56,14 @@ Cancelling the run or losing the parent connection aborts the provider request o
 
 Pi session history, execution metadata and reports live under `$PI_CODING_AGENT_DIR/pi-herdr-agents-lite` (default `~/.pi/agent/pi-herdr-agents-lite`). Treat this directory as sensitive: prompts, model responses and tool results can include private data. Checksums detect accidental damage, not malicious edits. A crash during a resume claim can require manual investigation rather than risking a second launch.
 
-The tests simulate a module reload, not an interactive Pi reload. Managed worktrees and Pi extension tools are not implemented yet.
+The tests simulate a module reload, not an interactive Pi reload. Pi extension tools are not implemented yet.
+
+## Managed worktrees
+
+After the developer has verified the repository, set `runtime.trustedRepository` to its canonical checkout root. This grants Herdr per-request Git trust. Never take this value from the agent. Pass `worktree: { branch: 'feature/example' }` to `runPane` to create a **new branch** in a separate, unfocused workspace. The optional `base` defaults to committed `HEAD`. The child starts at the new checkout root, without local edits from the source checkout.
+
+The start callback and result include a stable `worktreeId`. Resume uses the original branch, checkout and pane. Every outcome retains the workspace for inspection. `listWorktrees(runtime)` lists this session's records for the trusted repository. An `orphaned` entry needs manual investigation; the host will not adopt or remove it.
+
+To remove a checkout, call `removeWorktree(worktreeId, { ...runtime, authorizeRemoval })`. The trusted caller must show the developer the exact `{ worktreeId, path, branch }` and return `true` from the async callback only with explicit approval. The host rechecks ownership after approval, refuses unfinished executions, dirty or locked checkouts, ignored files and conflicting pane activity, and never forces removal or deletes the branch. Resume and removal cannot both claim the same execution. Keep unrelated processes out of the checkout during cleanup: Git and Herdr cannot atomically exclude external changes. If removal is unconfirmed, inspect the checkout and workspace manually.
 
 [MIT license](LICENSE)

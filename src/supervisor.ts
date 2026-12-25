@@ -4,17 +4,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Message } from '@earendil-works/pi-ai';
 import { channel, withChannel } from './channel.ts';
 import { directory, prepareChild, type ChildRuntime } from './child.ts';
-import { files, live, refuse, type Execution, type RecordData, type Result, type State } from './execution.ts';
+import { executionIds, files, live, refuse, type Execution, type RecordData, type Result, type State } from './execution.ts';
 import { checkout, digest, newHistory, reopenHistory } from './history.ts';
 import { identify, observe, type Identity } from './identity.ts';
 import { parseLaunch, parseResume, type LaunchRequest } from './launch.ts';
 import { LegacyPanes, owns, type Pane } from './legacy.ts';
 import { paneTools } from './pane-tools.ts';
+import { createManaged, resumeManaged, verifyCheckout, type Managed, type RepositoryAccess } from './worktrees.ts';
 
 export { interruptPane, recoverPane } from './execution.ts';
+export { listWorktrees, removeWorktree } from './worktrees.ts';
 
-export interface PaneRuntime extends Pick<ChildRuntime, 'cwd' | 'model' | 'apiKey'> {
-  sessionId: string;
+export interface PaneRuntime extends Pick<ChildRuntime, 'cwd' | 'model' | 'apiKey'>, RepositoryAccess {
   panes: LegacyPanes;
   allowedTools?: readonly LaunchRequest['tools'][number][];
   onStarted?(ids: Execution): void;
@@ -76,15 +77,21 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
   const { sessionId, panes, apiKey, allowedTools, onStarted } = runtime;
   if (allowedTools && launch.tools.some(tool => !allowedTools.includes(tool))) refuse('TOOL_DENIED');
   if (!sessionId.trim() || process.platform !== 'linux') throw Error('INVALID_HOST');
-  const cwd = directory(runtime.cwd, launch.cwd);
-  launch.cwd = cwd;
+  const source = directory(runtime.cwd, launch.cwd);
+  const { worktree } = launch;
+  delete launch.worktree;
+  launch.cwd = source;
   const model = structuredClone(runtime.model);
   const endpoint = digest(model.baseUrl);
-  prepareChild(launch, { cwd, model, apiKey, fetch, createTool: await paneTools(launch.tools) });
+  prepareChild(launch, { cwd: source, model, apiKey, fetch, createTool: await paneTools(launch.tools) });
   signal?.throwIfAborted();
   const assignmentId = prior?.assignmentId ?? randomUUID();
   const executionId = randomUUID();
   const store = files(executionId);
+  let managed: Managed | undefined;
+  if (worktree) managed = await createManaged(worktree, source, { assignmentId, executionId }, runtime);
+  const cwd = managed?.path ?? source;
+  launch.cwd = cwd;
   const current = checkout(cwd);
   let history: Message[] = [];
   let log: Awaited<ReturnType<typeof newHistory>>;
@@ -104,13 +111,15 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
     launch.task = `${revision}Reassess the current checkout, including uncommitted changes, before continuing. ` +
       `Do not repeat work without checking its effects.\n\n${launch.task}`;
     signal?.throwIfAborted();
-    previous.claim(executionId);
+    if (prior.worktreeId) managed = await resumeManaged(prior, executionId, runtime);
+    else previous.claim(executionId);
     log.append({ role: 'user', content: launch.task, timestamp: Date.now() });
   } else {
     store.initialize();
     log = await newHistory(store.records, assignmentId, launch);
   }
-  const data: RecordData = { assignmentId, executionId, name: launch.name, sessionId, parent: identify(process.pid),
+  const data: RecordData = { assignmentId, executionId, ...(managed && { worktreeId: managed.worktreeId }),
+    name: launch.name, sessionId, parent: identify(process.pid),
     cwd, checkout: current, model: launch.model, endpoint, thinking: launch.thinking, tools: launch.tools,
     state: 'starting', history: log.ref() };
   const interrupt = new AbortController();
@@ -131,15 +140,15 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
   async function supervise(): Promise<Result> {
     const uncertain = () => {
       checkpoint('uncertain');
-      return { assignmentId, executionId, state: 'uncertain' } as const;
+      return { ...executionIds(data), state: 'uncertain' } as const;
     };
     checkpoint('starting');
-    const pane = await panes.create(cwd).catch(() => undefined);
+    const pane = managed?.pane ?? await panes.create(cwd).catch(() => undefined);
     if (!pane) return uncertain();
     data.pane = pane;
     checkpoint('starting');
     const exited = await withChannel(async (path, accept) => {
-      data.shell = await panes.dispatch(pane, executionId, path);
+      data.shell = await panes.dispatch(pane, executionId, path, managed);
       const client = await accept();
       const { send, receive } = channel(client);
       const child = receipt(await receive(), executionId, pane, cwd);
@@ -152,6 +161,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
         const ready = await receive().catch(() => undefined);
         if (stop.aborted) return;
         if (ready !== 'ready' || !await owns(pane, child, executionId)) throw Error('NOT_READY');
+        if (managed) verifyCheckout(managed);
         const verified = checkout(cwd);
         if (verified.directory !== current.directory || verified.git !== current.git) throw Error('CHECKOUT_CHANGED');
         if (stop.aborted) return;
@@ -159,7 +169,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
         checkpoint('running');
         send('start');
         if (onStarted) {
-          void Promise.resolve().then(() => onStarted({ assignmentId, executionId })).catch(() => {});
+          void Promise.resolve().then(() => onStarted(executionIds(data))).catch(() => {});
         }
         for (;;) {
           const event = await receive().catch(() => undefined);
@@ -209,7 +219,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
     }).catch(() => false);
     if (!exited || !data.shell) return uncertain();
     const result = store.finish(data);
-    if (result.outcome !== 'failed') await panes.close(pane, data.shell).catch(() => {});
+    if (!managed && result.outcome !== 'failed') await panes.close(pane, data.shell).catch(() => {});
     return result;
   }
 }

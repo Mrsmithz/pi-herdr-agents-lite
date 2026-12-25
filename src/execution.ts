@@ -7,7 +7,11 @@ import { observe, type Identity } from './identity.ts';
 import type { LaunchRequest } from './launch.ts';
 import type { Pane } from './legacy.ts';
 
-export type Execution = { executionId: string; assignmentId: string };
+export type Execution = { executionId: string; assignmentId: string; worktreeId?: string };
+
+export function executionIds({ executionId, assignmentId, worktreeId }: Execution): Execution {
+  return worktreeId ? { executionId, assignmentId, worktreeId } : { executionId, assignmentId };
+}
 export type Finished = Execution & { state: 'finished' } & (
   | { outcome: 'completed'; report: string }
   | { outcome: 'interrupted' | 'cancelled' | 'failed' }
@@ -36,17 +40,23 @@ export function refuse(code: string): never {
   throw Object.assign(Error(code), { code });
 }
 
-function save(path: string, data: unknown) {
+export function save(path: string, data: unknown) {
   const tmp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
   renameSync(tmp, path);
 }
 
+export function validId(id: string) {
+  return typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id);
+}
+
+export function storageRoot() {
+  return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), 'pi-herdr-agents-lite');
+}
+
 export function files(executionId: string) {
-  if (typeof executionId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(executionId)) {
-    refuse('INVALID_EXECUTION_ID');
-  }
-  const root = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), 'pi-herdr-agents-lite');
+  if (!validId(executionId)) refuse('INVALID_EXECUTION_ID');
+  const root = storageRoot();
   const records = join(root, 'executions');
   const results = join(root, 'results');
   const record = join(records, `${executionId}.json`);
@@ -91,7 +101,7 @@ export function files(executionId: string) {
       checkpoint(data);
     },
     finish(data: RecordData): Finished {
-      const base = { assignmentId: data.assignmentId, executionId, state: 'finished' } as const;
+      const base = { ...executionIds(data), state: 'finished' } as const;
       let final: Finished;
       if (data.stop) final = { ...base, outcome: data.stop };
       else if (data.reportHash && !data.denied) {
@@ -133,7 +143,7 @@ export function recoverPane(executionId: string, session: { sessionId: string })
   const store = files(executionId);
   const data = store.load(session.sessionId);
   if (data.state === 'finished') return store.result(data);
-  const ids = { executionId, assignmentId: data.assignmentId };
+  const ids = executionIds(data);
   if (live.has(store.record)) {
     if (data.child && observe(data.child) === 'uncertain') return { ...ids, state: 'uncertain' };
     return { ...ids, state: data.state };

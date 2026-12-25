@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LegacyPanes, type Pane } from '../../src/legacy.ts';
 import { identify, observe } from '../../src/identity.ts';
-import { interruptPane, recoverPane, resumePane, runPane, type PaneRuntime } from '../../src/supervisor.ts';
+import { interruptPane, listWorktrees, recoverPane, removeWorktree, resumePane, runPane, type PaneRuntime } from '../../src/supervisor.ts';
 
 const root = process.env.XDG_RUNTIME_DIR!;
 assert.match(root, /^\/tmp\/lite-test\.[a-zA-Z0-9]+$/);
@@ -29,7 +29,7 @@ async function until(check: () => boolean, timeout = 6000) {
 
 const launch = { name: 'read only', task: 'wait for exit', model: 'fixture/alpha', thinking: 'medium', tools: [] };
 
-test('private Legacy server supervises real Pi children', { timeout: 50_000 }, async t => {
+test('private Legacy server supervises real Pi children', { timeout: 75_000 }, async t => {
   mkdirSync(cwd);
   const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
     ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,
@@ -258,6 +258,92 @@ test('private Legacy server supervises real Pi children', { timeout: 50_000 }, a
     writeFileSync(join(data, 'executions', `${again.executionId}.json`), '{');
     await assert.rejects(resumePane({ executionId: again.executionId }, runtime), { code: 'INVALID_CHECKPOINT' });
   });
+  const git = (dir: string, ...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const trusted = { ...runtime, cwd: checkout, trustedRepository: checkout };
+  const approved = { ...trusted, authorizeRemoval: async () => true };
+  await t.test('worktree execution, resume and authorized non-force removal preserve the source and branch', async () => {
+    const branch = 'feature/managed';
+    const request = { ...launch, worktree: { branch }, task: 'pause after write', tools: ['write'] };
+    writeFileSync(join(checkout, 'tracked'), 'committed');
+    writeFileSync(join(checkout, '.gitignore'), 'ignored\n');
+    git(checkout, 'add', 'tracked', '.gitignore');
+    git(checkout, '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+    writeFileSync(join(checkout, 'tracked'), 'local only');
+    await assert.rejects(runPane(request, { ...runtime, cwd: checkout }), { code: 'REPOSITORY_NOT_TRUSTED' });
+    await assert.rejects(runPane({ ...request, worktree: { branch, base: 'missing' } }, trusted), { code: 'WORKTREE_GIT_ERROR' });
+    assert.deepEqual(listWorktrees(trusted), []);
+    const started = Promise.withResolvers<{ executionId: string; worktreeId?: string }>();
+    const run = runPane(request, { ...trusted, onStarted: started.resolve });
+    const { executionId, worktreeId } = await Promise.race([started.promise, run]);
+    assert.ok(worktreeId);
+    await until(() => traces().includes(`${executionId} waiting`));
+    const [entry] = listWorktrees(trusted);
+    assert.ok(entry?.path && entry.state === 'active');
+    const path = entry.path;
+    assert.equal(entry.worktreeId, worktreeId);
+    assert.equal(entry.base, git(checkout, 'rev-parse', 'HEAD'));
+    assert.equal(read(join(path, 'tracked')), 'committed');
+    assert.equal(read(join(path, 'once.txt')), 'initial');
+    assert.equal(read(join(checkout, 'once.txt')), 'subsequent edit');
+    assert.equal(list().find(p => p.focused)?.pane_id, parent.pane_id);
+    await assert.rejects(removeWorktree(worktreeId, approved), { code: 'WORKTREE_BUSY' });
+    interruptPane(executionId, trusted);
+    const first = await run;
+    assert.ok(first.state === 'finished' && first.outcome === 'interrupted');
+    assert.equal(first.worktreeId, worktreeId);
+    await assert.rejects(runPane(request, trusted), { code: 'BRANCH_EXISTS' });
+    await assert.rejects(resumePane({ executionId }, runtime), { code: 'REPOSITORY_NOT_TRUSTED' });
+    git(path, '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'new head');
+    const tip = git(path, 'rev-parse', 'HEAD');
+    const pending = Promise.withResolvers<boolean>();
+    const removal = removeWorktree(worktreeId, { ...trusted, authorizeRemoval: () => pending.promise });
+    const next = await resumePane({ executionId, message: 'finish now' }, trusted);
+    pending.resolve(true);
+    await assert.rejects(removal, { code: 'SUPERSEDED' });
+    assert.ok(next.state === 'finished' && next.outcome === 'completed' && next.report === 'continued once', JSON.stringify(next));
+    assert.equal(next.worktreeId, worktreeId);
+    assert.equal(listWorktrees(trusted)[0]?.executionId, next.executionId);
+    assert.equal(listWorktrees(trusted)[0]?.state, 'retained');
+    const other = { ...approved, sessionId: 'other' };
+    assert.deepEqual(listWorktrees(other), []);
+    await assert.rejects(removeWorktree(worktreeId, other), { code: 'SESSION_MISMATCH' });
+    await assert.rejects(removeWorktree(path, approved), { code: 'INVALID_WORKTREE_ID' });
+    await assert.rejects(removeWorktree(worktreeId, trusted), { code: 'REMOVAL_NOT_AUTHORIZED' });
+    await assert.rejects(removeWorktree(worktreeId, approved), { code: 'WORKTREE_DIRTY' });
+    unlinkSync(join(path, 'once.txt'));
+    await assert.rejects(removeWorktree(worktreeId, { ...trusted, authorizeRemoval: async target => {
+      assert.deepEqual(target, { path, branch, worktreeId });
+      writeFileSync(join(path, 'ignored'), 'keep');
+      return true;
+    } }), { code: 'WORKTREE_DIRTY' });
+    assert.equal(read(join(path, 'ignored')), 'keep');
+    unlinkSync(join(path, 'ignored'));
+    git(path, 'update-index', '--assume-unchanged', 'tracked');
+    writeFileSync(join(path, 'tracked'), 'hidden');
+    await assert.rejects(removeWorktree(worktreeId, approved), { code: 'WORKTREE_DIRTY' });
+    git(path, 'update-index', '--no-assume-unchanged', 'tracked');
+    await assert.rejects(removeWorktree(worktreeId, approved), { code: 'WORKTREE_DIRTY' });
+    writeFileSync(join(path, 'tracked'), 'committed');
+    git(path, 'switch', '-q', '-c', 'unrelated');
+    assert.equal(listWorktrees(trusted)[0]?.state, 'orphaned');
+    await assert.rejects(removeWorktree(worktreeId, approved), { code: 'CHECKOUT_CHANGED' });
+    await assert.rejects(resumePane({ executionId: next.executionId }, trusted), { code: 'CHECKOUT_CHANGED' });
+    git(path, 'switch', '-q', branch);
+    git(checkout, 'worktree', 'lock', path);
+    await assert.rejects(removeWorktree(worktreeId, approved), { code: 'WORKTREE_LOCKED' });
+    git(checkout, 'worktree', 'unlock', path);
+    const pane = JSON.parse(read(join(data, 'executions', `${next.executionId}.json`))).pane;
+    const extra = herdr('pane', 'split', '--pane', pane.pane_id, '--direction', 'right', '--no-focus').pane;
+    await assert.rejects(removeWorktree(worktreeId, approved), /HERDR_TARGET/);
+    herdr('pane', 'close', extra.pane_id);
+    await removeWorktree(worktreeId, approved);
+    assert.equal(existsSync(path), false);
+    assert.deepEqual(listWorktrees(trusted), []);
+    assert.deepEqual(recoverPane(next.executionId, trusted), next);
+    await assert.rejects(resumePane({ executionId: next.executionId }, trusted), { code: 'SUPERSEDED' });
+    assert.equal(git(checkout, 'rev-parse', `refs/heads/${branch}`), tip);
+    assert.equal(read(join(checkout, 'tracked')), 'local only');
+  });
   const before = traces();
   const retained = list().length;
   writeFileSync(join(root, 'wrong-pane'), '');
@@ -268,4 +354,17 @@ test('private Legacy server supervises real Pi children', { timeout: 50_000 }, a
   assert.equal(traces(), before);
   assert.equal(list().length, retained + 1);
   assert.equal(existsSync(join(results, `${unknown.executionId}.json`)), false);
+  await t.test('uncertain and orphaned checkouts remain untouched', async () => {
+    const stopped = await runPane({ ...launch, worktree: { branch: 'uncertain', base: 'HEAD~1' } }, trusted);
+    assert.ok(stopped.state === 'uncertain' && stopped.worktreeId);
+    const [tree] = listWorktrees(trusted);
+    assert.ok(tree?.path && tree.state === 'uncertain');
+    assert.equal(tree.base, git(checkout, 'rev-parse', 'HEAD~1'));
+    await assert.rejects(removeWorktree(stopped.worktreeId, approved), { code: 'WORKTREE_BUSY' });
+    unlinkSync(join(data, 'executions', `${stopped.executionId}.json`));
+    assert.equal(listWorktrees(trusted)[0]?.state, 'orphaned');
+    await assert.rejects(removeWorktree(stopped.worktreeId, approved), { code: 'EXECUTION_NOT_FOUND' });
+    assert.ok(existsSync(tree.path));
+    assert.equal(traces(), before);
+  });
 });

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { sep } from 'node:path';
 import { promisify } from 'node:util';
 import { identify, observe, type Identity } from './identity.ts';
 
@@ -56,6 +57,46 @@ export async function owns(target: Pane, child: Identity, executionId: string): 
     p.argv[1] === entry && p.argv[2] === executionId) && observe(child) === 'alive';
 }
 
+export async function createWorkspace(cwd: string, branch: string, base: string) {
+  const result = await query('worktree', 'create', '--cwd', cwd, '--branch', branch, '--base', base,
+    '--no-focus', '--trust-repository');
+  const tree = result.worktree;
+  const target = pane(result.root_pane, result.workspace.workspace_id);
+  if (!tree.is_linked_worktree || tree.open_workspace_id !== target.workspace_id || tree.branch !== branch ||
+      tree.path !== result.root_pane.cwd || result.workspace.worktree?.checkout_path !== tree.path) {
+    throw Error('HERDR_TARGET');
+  }
+  const info = await foreground(target);
+  if (!idle(info)) throw Error('HERDR_BUSY');
+  return { path: tree.path as string, pane: target, shell: identify(info.shell_pid) };
+}
+
+export type Workspace = Awaited<ReturnType<typeof createWorkspace>>;
+
+export async function verifyWorkspace({ path, pane: target, shell }: Workspace) {
+  const { workspaces } = await query('workspace', 'list');
+  const workspace = workspaces.find((w: Pane) => w.workspace_id === target.workspace_id);
+  if (workspace?.worktree?.checkout_path !== path || !workspace.worktree.is_linked_worktree ||
+      workspace.tab_count !== 1 || workspace.pane_count !== 1) throw Error('HERDR_TARGET');
+  const { panes } = await query('pane', 'list');
+  let found = false;
+  for (const p of panes) {
+    if (p.pane_id === target.pane_id && p.terminal_id === target.terminal_id && p.tab_id === target.tab_id &&
+        p.workspace_id === target.workspace_id && p.foreground_cwd === path) found = true;
+    else if (p.workspace_id === target.workspace_id || [p.cwd, p.foreground_cwd].some(cwd =>
+      cwd === path || cwd?.startsWith(path + sep))) throw Error('HERDR_BUSY');
+  }
+  if (!found) throw Error('HERDR_TARGET');
+  const info = await foreground(target);
+  if (!idle(info) || info.shell_pid !== shell.pid || observe(shell) !== 'alive') throw Error('HERDR_BUSY');
+}
+
+export async function removeWorkspace({ pane, path }: Workspace) {
+  const result = await query('worktree', 'remove', '--workspace', pane.workspace_id, '--trust-repository');
+  if (result.type !== 'worktree_removed' || result.path !== path || result.workspace_id !== pane.workspace_id ||
+      result.forced !== false) throw Error('HERDR_TARGET');
+}
+
 export class LegacyPanes {
   readonly workspace: string;
   #active = new Set<Pane>();
@@ -98,11 +139,15 @@ export class LegacyPanes {
     });
   }
 
-  async dispatch(target: Pane, executionId: string, socket: string) {
-    if (!this.#active.has(target) || !await this.#present(target)) throw Error('HERDR_TARGET');
+  async dispatch(target: Pane, executionId: string, socket: string, workspace?: Workspace) {
+    if (workspace) {
+      if (target !== workspace.pane || target.workspace_id === this.workspace) throw Error('HERDR_TARGET');
+      await verifyWorkspace(workspace);
+    } else if (!this.#active.has(target) || !await this.#present(target)) throw Error('HERDR_TARGET');
     const info = await foreground(target);
     if (!idle(info)) throw Error('HERDR_BUSY');
     const shell = identify(info.shell_pid);
+    if (workspace && (shell.pid !== workspace.shell.pid || shell.start !== workspace.shell.start)) throw Error('HERDR_TARGET');
     const args = [process.execPath, entry, executionId, socket];
     await herdr('pane', 'run', target.pane_id, args.map(literal).join(' '));
     return shell;
