@@ -1,0 +1,7 @@
+{
+  "name": "offline-herdr-prototype",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.2",
+  "scripts": { "test": "bash prototype/offline.sh" }
+}

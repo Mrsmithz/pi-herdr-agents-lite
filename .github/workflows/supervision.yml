@@ -1,0 +1,52 @@
+name: Offline Herdr supervision probe
+on:
+  push:
+    branches: [validate/supervision]
+permissions:
+  contents: read
+jobs:
+  probe:
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+            asset: herdr-linux-x86_64
+            sha: 14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
+          - os: macos-26
+            target: darwin-arm64
+            asset: herdr-macos-aarch64
+            sha: fb77c2232a05a8035421382c894392f4174e4e38a18e48af3dd0290157c3a7e2
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - name: Prepare verified Herdr release and pinned dependencies
+        run: |
+          test "$(node -p 'process.platform + "-" + process.arch')" = '${{ matrix.target }}'
+          if [[ $RUNNER_OS == macOS ]]; then sw_vers; fi
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          mkdir "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/bin"
+          curl --fail --location --silent --show-error -o herdr 'https://github.com/herdrdev/herdr/releases/download/v0.9.5/${{ matrix.asset }}'
+          echo '${{ matrix.sha }}  herdr' | shasum -a 256 -c -
+          chmod +x herdr
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Run with private server, temporary Git repository and no external network
+        run: corepack pnpm test
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: supervision-${{ matrix.target }}
+          path: |
+            .run/environment.json
+            .run/results.json
+          include-hidden-files: true
+          if-no-files-found: error
