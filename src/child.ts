@@ -29,7 +29,7 @@ export class ChildError extends Error {
   }
 }
 
-function directory(parent: string, cwd?: string) {
+export function directory(parent: string, cwd?: string) {
   try {
     const path = realpathSync(resolve(parent, cwd ?? '.'));
     if (statSync(path).isDirectory()) return path;
@@ -40,6 +40,10 @@ function directory(parent: string, cwd?: string) {
 }
 
 export async function runChild(input: unknown, runtime: ChildRuntime, signal?: AbortSignal): Promise<ChildResult> {
+  return prepareChild(input, runtime)(signal);
+}
+
+export function prepareChild(input: unknown, runtime: ChildRuntime) {
   const launch = parseLaunch(input);
   if (launch.worktree) throw new ChildError('UNSUPPORTED_WORKTREE');
   const { model, apiKey, fetch } = runtime;
@@ -49,14 +53,18 @@ export async function runChild(input: unknown, runtime: ChildRuntime, signal?: A
   const { thinking } = launch;
   const pinned = pinTransport({ model, apiKey, fetch, thinking });
   const cwd = directory(runtime.cwd, launch.cwd);
-  const allowed = new Set<string>(launch.tools);
   const tools = launch.tools.map(name => {
     const tool = runtime.createTool(name, cwd);
     if (!tool || tool.name !== name) throw new ChildError('TOOL_UNAVAILABLE');
     return tool;
   });
-  if (signal?.aborted) return { kind: 'aborted' };
+  return (signal?: AbortSignal) => execute(launch, tools, pinned, signal);
+}
 
+async function execute(launch: LaunchRequest, tools: AgentTool[], pinned: ReturnType<typeof pinTransport>, signal?: AbortSignal): Promise<ChildResult> {
+  if (signal?.aborted) return { kind: 'aborted' };
+  const { thinking } = launch;
+  const allowed = new Set<string>(launch.tools);
   const timestamp = Date.now();
   const prompts: AgentMessage[] = [];
   if (launch.instructions) prompts.push({ role: 'system', content: launch.instructions, timestamp });

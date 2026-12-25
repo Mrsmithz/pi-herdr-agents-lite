@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
-import { runChild, type ChildRuntime } from '../src/child.ts';
+import { prepareChild, runChild, type ChildRuntime } from '../src/child.ts';
 import { pinTransport } from '../src/transport.ts';
 
 const launch = { name: 'review', task: 'Read the fixture', instructions: 'Report the result',
@@ -68,6 +68,15 @@ test('runs a permitted read and pins the serialized model and effort through ret
     assert.equal(body.messages[1].content, launch.task);
     if (request === requests.at(-1)) assert.match(JSON.stringify(body.messages.at(-1)), /fixture contents/);
   }
+});
+
+test('prepares a validated child without starting a provider request', async () => {
+  const { runtime, requests } = fixture('answer');
+  const start = prepareChild(launch, runtime);
+  assert.equal(requests.length, 0);
+  assert.throws(() => prepareChild(launch, { ...runtime, createTool: () => undefined }), { code: 'TOOL_UNAVAILABLE' });
+  assert.deepEqual(await start(AbortSignal.abort()), { kind: 'aborted' });
+  assert.equal(requests.length, 0);
 });
 
 test('rejects invalid plans before any send or execution', async () => {
