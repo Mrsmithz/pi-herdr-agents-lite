@@ -1,7 +1,7 @@
 import { types } from "node:util";
 
-const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-const codingTools = ["read", "write", "edit", "bash", "grep", "find", "ls"] as const;
+export const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const codingTools = ["read", "write", "edit", "bash", "grep", "find", "ls"] as const;
 
 export interface LaunchRequest {
   name: string;

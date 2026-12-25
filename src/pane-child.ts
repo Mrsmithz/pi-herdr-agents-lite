@@ -21,12 +21,15 @@ try {
   send({ executionId, pane: process.env.HERDR_PANE_ID, cwd: process.cwd(), ...identify(process.pid) });
   const config = await receive();
   if (!config || typeof config !== 'object' || !('launch' in config) || !('model' in config) ||
-      !('history' in config) || !Array.isArray(config.history) || !('apiKey' in config) || typeof config.apiKey !== 'string') throw Error('INVALID_CONFIG');
+      !('quota' in config) || !('history' in config) || !Array.isArray(config.history) || !('apiKey' in config) || typeof config.apiKey !== 'string') throw Error('INVALID_CONFIG');
   const launch = parseLaunch(config.launch);
+  const lease = 'shellLease' in config && typeof config.shellLease === 'string' ? config.shellLease : undefined;
+  if (launch.tools.includes('bash') && !lease) throw Error('INVALID_CONFIG');
   process.env.PI_OFFLINE = '1';
   const start = prepareChild(launch, {
     cwd: process.cwd(), model: config.model as ChildRuntime['model'], apiKey: config.apiKey,
-    fetch: globalThis.fetch, createTool: await paneTools(launch.tools), history: config.history,
+    fetch: globalThis.fetch, createTool: await paneTools(launch.tools, lease), history: config.history,
+    communication: config.quota as ChildRuntime['communication'],
     async checkpoint(message) {
       send({ kind: 'checkpoint', message });
       if (await receive() !== 'saved') throw Error('CHECKPOINT_FAILED');

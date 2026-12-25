@@ -4,12 +4,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Message } from '@earendil-works/pi-ai';
 import { channel, withChannel } from './channel.ts';
 import { directory, prepareChild, type ChildRuntime } from './child.ts';
-import { executionIds, files, live, refuse, type Execution, type RecordData, type Result, type State } from './execution.ts';
+import { communicationNames } from './communication.ts';
+import { executionIds, files, live, recordsFor, recoverPane, refuse, type Execution, type RecordData, type Result, type State } from './execution.ts';
 import { checkout, digest, newHistory, reopenHistory } from './history.ts';
 import { identify, observe, type Identity } from './identity.ts';
 import { parseLaunch, parseResume, type LaunchRequest } from './launch.ts';
 import { LegacyPanes, owns, type Pane } from './legacy.ts';
 import { paneTools } from './pane-tools.ts';
+import { reserveShell, shellReleased } from './shell-lease.ts';
 import { createManaged, resumeManaged, verifyCheckout, type Managed, type RepositoryAccess } from './worktrees.ts';
 
 export { interruptPane, recoverPane } from './execution.ts';
@@ -18,6 +20,8 @@ export { listWorktrees, removeWorktree } from './worktrees.ts';
 export interface PaneRuntime extends Pick<ChildRuntime, 'cwd' | 'model' | 'apiKey'>, RepositoryAccess {
   panes: LegacyPanes;
   allowedTools?: readonly LaunchRequest['tools'][number][];
+  beforeDispatch?(): void;
+  onDispatched?(ids: Execution): void;
   onStarted?(ids: Execution): void;
 }
 
@@ -65,7 +69,7 @@ function checkTranscript(history: Message[], launch: LaunchRequest) {
       if (`${m.provider}/${m.model}` !== launch.model) refuse('INVALID_CHECKPOINT');
       for (const part of m.content) {
         if (part.type !== 'toolCall') continue;
-        if (!launch.tools.some(name => name === part.name)) refuse('NOT_RESUMABLE');
+        if (![...launch.tools, ...communicationNames].some(name => name === part.name)) refuse('NOT_RESUMABLE');
         pending.add(part.id);
       }
     } else if (m.role === 'toolResult') pending.delete(m.toolCallId);
@@ -82,9 +86,10 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
   delete launch.worktree;
   launch.cwd = source;
   const model = structuredClone(runtime.model);
-  const endpoint = digest(model.baseUrl);
+  const endpoint = digest(JSON.stringify([model.api, model.baseUrl]));
   prepareChild(launch, { cwd: source, model, apiKey, fetch, createTool: await paneTools(launch.tools) });
   signal?.throwIfAborted();
+  runtime.beforeDispatch?.();
   const assignmentId = prior?.assignmentId ?? randomUUID();
   const executionId = randomUUID();
   const store = files(executionId);
@@ -93,6 +98,11 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
   const cwd = managed?.path ?? source;
   launch.cwd = cwd;
   const current = checkout(cwd);
+  for (const record of recordsFor(sessionId)) {
+    if (record.state === 'finished' || (current.directory !== record.checkout.directory &&
+        (!current.git || current.git !== record.checkout.git))) continue;
+    if (recoverPane(record.executionId, runtime).state === 'uncertain') refuse('CHECKOUT_UNCERTAIN');
+  }
   let history: Message[] = [];
   let log: Awaited<ReturnType<typeof newHistory>>;
   if (prior) {
@@ -111,6 +121,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
     launch.task = `${revision}Reassess the current checkout, including uncommitted changes, before continuing. ` +
       `Do not repeat work without checking its effects.\n\n${launch.task}`;
     signal?.throwIfAborted();
+    runtime.beforeDispatch?.();
     if (prior.worktreeId) managed = await resumeManaged(prior, executionId, runtime);
     else previous.claim(executionId);
     log.append({ role: 'user', content: launch.task, timestamp: Date.now() });
@@ -121,20 +132,30 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
   const data: RecordData = { assignmentId, executionId, ...(managed && { worktreeId: managed.worktreeId }),
     name: launch.name, sessionId, parent: identify(process.pid),
     cwd, checkout: current, model: launch.model, endpoint, thinking: launch.thinking, tools: launch.tools,
-    state: 'starting', history: log.ref() };
+    state: 'starting', history: log.ref(), startedAt: Date.now(), events: [], quota: prior?.quota ?? { count: 0 } };
+  const shellLease = launch.tools.includes('bash') ? reserveShell(store.record) : undefined;
   const interrupt = new AbortController();
   const stop = signal ? AbortSignal.any([signal, interrupt.signal]) : interrupt.signal;
+  let stopRecorded = true;
+  const recordStop = () => {
+    data.stop = stop.reason === 'interrupted' ? 'interrupted' : 'cancelled';
+    try { checkpoint('stopping'); }
+    catch { stopRecorded = false; }
+  };
   live.set(store.record, interrupt);
+  stop.addEventListener('abort', recordStop, { once: true });
   try {
+    if (stop.aborted) recordStop();
     return await supervise();
   } finally {
+    stop.removeEventListener('abort', recordStop);
     live.delete(store.record);
   }
 
-  function checkpoint(state: State) {
-    data.state = state;
+  function checkpoint(state: State, notification?: string) {
+    data.state = data.stop && state !== 'uncertain' ? 'stopping' : state;
     data.history = log.ref();
-    store.checkpoint(data);
+    store.checkpoint(data, notification);
   }
 
   async function supervise(): Promise<Result> {
@@ -142,13 +163,20 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
       checkpoint('uncertain');
       return { ...executionIds(data), state: 'uncertain' } as const;
     };
+    if (!stop.aborted) {
+      try { runtime.beforeDispatch?.(); }
+      catch { interrupt.abort('cancelled'); }
+    }
     checkpoint('starting');
+    if (stop.aborted) return store.finish(data);
     const pane = managed?.pane ?? await panes.create(cwd).catch(() => undefined);
     if (!pane) return uncertain();
     data.pane = pane;
     checkpoint('starting');
     const exited = await withChannel(async (path, accept) => {
       data.shell = await panes.dispatch(pane, executionId, path, managed);
+      checkpoint('starting');
+      runtime.onDispatched?.(executionIds(data));
       const client = await accept();
       const { send, receive } = channel(client);
       const child = receipt(await receive(), executionId, pane, cwd);
@@ -157,7 +185,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
       checkpoint('starting');
 
       const run = async () => {
-        send({ launch, model, apiKey, history });
+        send({ launch, model, apiKey, history, quota: data.quota, shellLease });
         const ready = await receive().catch(() => undefined);
         if (stop.aborted) return;
         if (ready !== 'ready' || !await owns(pane, child, executionId)) throw Error('NOT_READY');
@@ -167,6 +195,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
         if (stop.aborted) return;
         client.setTimeout(0);
         checkpoint('running');
+        if (stop.aborted) return;
         send('start');
         if (onStarted) {
           void Promise.resolve().then(() => onStarted(executionIds(data))).catch(() => {});
@@ -178,28 +207,36 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
             const m = event.message as Message;
             if (m.role !== 'assistant' && m.role !== 'toolResult') throw Error('INVALID_MESSAGE');
             log.append(m);
-            checkpoint(data.state);
+            let notification: string | undefined;
+            if (m.role === 'assistant') {
+              data.observedModel = `${m.provider}/${m.model}`;
+              if (m.usage?.totalTokens > 0) {
+                data.usage ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+                for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) data.usage[key] += m.usage[key];
+              }
+            } else if (m.toolName === 'agent_notify' && !m.isError) {
+              const message = m.details && typeof m.details === 'object' && 'message' in m.details && m.details.message;
+              if (typeof message !== 'string' || !message.trim() || message.length > 2048 || data.quota.count >= 5) refuse('INVALID_MESSAGE');
+              notification = message;
+              data.quota = { count: data.quota.count + 1, last: Date.now() };
+            }
+            checkpoint(data.state, notification);
             send('saved');
           } else {
-            if (event.kind === 'report' && 'report' in event && typeof event.report === 'string' && event.report.trim()) {
+            if ((event.kind === 'report' || event.kind === 'blocked') && 'report' in event && typeof event.report === 'string' && event.report.trim()) {
+              data.blocked = event.kind === 'blocked';
               store.preserve(data, event.report);
-            } else if (event.kind === 'failed' && 'code' in event && event.code !== 'PROVIDER_ERROR') {
-              data.denied = true;
+            } else if (event.kind === 'failed' && 'code' in event && typeof event.code === 'string') {
+              data.failure = event.code;
+              data.denied = event.code !== 'PROVIDER_ERROR';
               checkpoint(data.state);
             }
             return;
           }
         }
       };
-      let stopRecorded = true;
       const cancel = () => {
-        data.stop = interrupt.signal.aborted ? 'interrupted' : 'cancelled';
-        try {
-          checkpoint('stopping');
-        } catch {
-          stopRecorded = false;
-        }
-        if (data.stop === 'interrupted' && stopRecorded) {
+        if (data.stop === 'interrupted' && stopRecorded && data.events.some(event => event.type === 'execution.started')) {
           client.setTimeout(12_000);
           send('interrupt');
         } else client.destroy();
@@ -217,7 +254,8 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
         stop.removeEventListener('abort', cancel);
       }
     }).catch(() => false);
-    if (!exited || !data.shell) return uncertain();
+    if (!exited || !data.shell || (shellLease && !shellReleased(shellLease))) return uncertain();
+    stop.removeEventListener('abort', recordStop);
     const result = store.finish(data);
     if (!managed && result.outcome !== 'failed') await panes.close(pane, data.shell).catch(() => {});
     return result;

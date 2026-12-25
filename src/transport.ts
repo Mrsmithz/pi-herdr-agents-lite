@@ -1,6 +1,13 @@
+import { zstdDecompressSync } from 'node:zlib';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Model, type ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
+
+export const supportedApis = ['openai-completions', 'openai-codex-responses'] as const;
+export type ChildModel = Model<'openai-completions'> | Model<'openai-codex-responses'>;
+
+export function supportedModel(model: Model<string>): model is ChildModel {
+  return supportedApis.some(api => model.api === api);
+}
 
 export class TransportError extends Error {
   readonly code: 'UNSUPPORTED_THINKING' | 'MISSING_AUTH' | 'INVALID_ENDPOINT' | 'REQUEST_POLICY';
@@ -20,28 +27,29 @@ function freezeSnapshot<T>(value: T): T {
   return value;
 }
 
-function completionsEndpoint(baseUrl: string): string {
+function requestEndpoint({ api, baseUrl }: ChildModel): string {
   if (!/^https:\/\/[^/?#\\@\s]+(?:\/[^?#\\\s]*)?$/i.test(baseUrl)) {
     throw new TransportError('INVALID_ENDPOINT');
   }
-  const separator = baseUrl.endsWith('/') ? '' : '/';
-  const endpoint = URL.parse(`${baseUrl}${separator}chat/completions`);
+  const base = baseUrl.replace(/\/+$/, '');
+  const path = api === 'openai-completions' ? '/chat/completions'
+    : base.endsWith('/codex/responses') ? '' : base.endsWith('/codex') ? '/responses' : '/codex/responses';
+  const endpoint = URL.parse(base + path);
   if (!endpoint) throw new TransportError('INVALID_ENDPOINT');
   return endpoint.href;
 }
 
-function wireEffort(model: Model<'openai-completions'>, thinking: ModelThinkingLevel): string | undefined {
+function wireEffort(model: ChildModel, thinking: ModelThinkingLevel): string | undefined {
   if (!getSupportedThinkingLevels(model).includes(thinking)) throw new TransportError('UNSUPPORTED_THINKING');
-  const { compat } = model;
-  if (compat?.thinkingFormat && compat.thinkingFormat !== 'openai') {
-    throw new TransportError('UNSUPPORTED_THINKING');
-  }
   if (!model.reasoning) return undefined;
-  if (compat?.supportsReasoningEffort === false || compat?.supportsThinkingTokenBudget || compat?.thinkingTokenBudgetField) {
-    throw new TransportError('UNSUPPORTED_THINKING');
+  if (model.api === 'openai-completions') {
+    const { compat } = model;
+    if ((compat?.thinkingFormat && compat.thinkingFormat !== 'openai') || compat?.supportsReasoningEffort === false ||
+        compat?.supportsThinkingTokenBudget || compat?.thinkingTokenBudgetField) throw new TransportError('UNSUPPORTED_THINKING');
   }
   const mapped = model.thinkingLevelMap?.[thinking];
   if (thinking === 'off') {
+    if (model.api === 'openai-codex-responses' && mapped === undefined) return 'none';
     if (mapped !== 'none') throw new TransportError('UNSUPPORTED_THINKING');
     return mapped;
   }
@@ -49,16 +57,28 @@ function wireEffort(model: Model<'openai-completions'>, thinking: ModelThinkingL
   return thinking;
 }
 
-function matchesPayload(body: BodyInit | null | undefined, modelId: string, effort: string | undefined): boolean {
-  if (typeof body !== 'string') return false;
+function matchesPayload(init: RequestInit, model: ChildModel, effort: string | undefined): boolean {
   try {
+    const encoding = new Headers(init.headers).get('content-encoding');
+    let body = init.body;
+    if (encoding === 'zstd' && body instanceof Uint8Array) body = zstdDecompressSync(body).toString('utf8');
+    else if (encoding) return false;
+    if (typeof body !== 'string') return false;
     const payload: unknown = JSON.parse(body);
-    if (!payload || typeof payload !== 'object' || !('model' in payload) || payload.model !== modelId) return false;
+    if (!payload || typeof payload !== 'object' || !('model' in payload) || payload.model !== model.id) return false;
     const alternativeControls = [
-      'thinking', 'reasoning', 'enable_thinking', 'thinking_token_budget',
+      'thinking', 'enable_thinking', 'thinking_token_budget',
       'chat_template_kwargs', 'chat_template_args', 'provider', 'providerOptions',
     ];
     if (alternativeControls.some(key => Object.hasOwn(payload, key))) return false;
+    if (model.api === 'openai-codex-responses') {
+      if ('reasoning_effort' in payload || !('input' in payload) || !Array.isArray(payload.input)) return false;
+      if (payload.input.some(item => item.type === 'configuration_update' && item.reasoning?.effort !== effort)) return false;
+      if (!('reasoning' in payload)) return effort === undefined;
+      const reasoning = payload.reasoning;
+      return !!reasoning && typeof reasoning === 'object' && 'effort' in reasoning && reasoning.effort === effort;
+    }
+    if ('reasoning' in payload) return false;
     return 'reasoning_effort' in payload ? payload.reasoning_effort === effort : effort === undefined;
   } catch {
     return false;
@@ -73,20 +93,20 @@ function policyResponse(): Response {
 }
 
 export function pinTransport(options: {
-  model: Model<'openai-completions'>;
+  model: ChildModel;
   thinking: ModelThinkingLevel;
   apiKey: string;
   fetch: typeof globalThis.fetch;
-}): { model: Model<'openai-completions'>; stream: StreamFn; readonly denied: boolean } {
+}): { model: ChildModel; stream: StreamFn; readonly denied: boolean } {
   const { thinking, apiKey, fetch } = options;
   if (!apiKey.trim()) throw new TransportError('MISSING_AUTH');
-  let model: Model<'openai-completions'>;
+  let model: ChildModel;
   try {
     model = freezeSnapshot(structuredClone(options.model));
   } catch {
     throw new TransportError('REQUEST_POLICY');
   }
-  const endpoint = completionsEndpoint(model.baseUrl);
+  const endpoint = requestEndpoint(model);
   const effort = wireEffort(model, thinking);
   let denied = false;
   function deny() {
@@ -95,7 +115,7 @@ export function pinTransport(options: {
   }
   const guardedFetch: typeof globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : undefined;
-    if (url !== endpoint || init?.method !== 'POST' || !matchesPayload(init.body, model.id, effort)) return deny();
+    if (url !== endpoint || init?.method !== 'POST' || !matchesPayload(init, model, effort)) return deny();
     const response = await fetch(endpoint, { ...init, redirect: 'error' });
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
       void response.body?.cancel().catch(() => {});
@@ -108,18 +128,21 @@ export function pinTransport(options: {
       denied = true;
       throw new TransportError('REQUEST_POLICY');
     }
-    try {
-      return streamSimple(model, context, {
-        apiKey,
-        reasoning: requestOptions?.reasoning,
-        signal: requestOptions?.signal,
-        fetch: guardedFetch,
-        maxRetries: 1,
-      });
-    } catch {
+    // Pi aliases the package root in extensions. Load the adapter only in the native Node child.
+    const settings = { apiKey, reasoning: requestOptions?.reasoning, signal: requestOptions?.signal,
+      fetch: guardedFetch, maxRetries: 1 };
+    const send = async () => {
+      if (model.api === 'openai-codex-responses') {
+        const adapter = await import('@earendil-works/pi-ai/api/openai-codex-responses');
+        return adapter.streamSimple(model, context, { ...settings, transport: 'sse' });
+      }
+      const adapter = await import('@earendil-works/pi-ai/api/openai-completions');
+      return adapter.streamSimple(model, context, settings);
+    };
+    return send().catch(() => {
       denied = true;
       throw new TransportError('REQUEST_POLICY');
-    }
+    });
   };
   return { model, stream, get denied() { return denied; } };
 }

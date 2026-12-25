@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSyn
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { checkExtension } from './extension.ts';
+import { connectDelivery, createHost, type ExecutionEvent } from '../../src/api.ts';
 import { LegacyPanes, type Pane } from '../../src/legacy.ts';
 import { identify, observe } from '../../src/identity.ts';
 import { interruptPane, listWorktrees, recoverPane, removeWorktree, resumePane, runPane, type PaneRuntime } from '../../src/supervisor.ts';
@@ -29,7 +31,7 @@ async function until(check: () => boolean, timeout = 6000) {
 
 const launch = { name: 'read only', task: 'wait for exit', model: 'fixture/alpha', thinking: 'medium', tools: [] };
 
-test('private Legacy server supervises real Pi children', { timeout: 75_000 }, async t => {
+test('private Legacy server supervises real Pi children', { timeout: 100_000 }, async t => {
   mkdirSync(cwd);
   const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
     ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,
@@ -188,10 +190,16 @@ test('private Legacy server supervises real Pi children', { timeout: 75_000 }, a
     assert.equal(existsSync(join(checkout, 'forbidden')), false);
     assert.equal(existsSync(join(cwd, 'forbidden')), false);
   });
-  await t.test('an unconfirmed tool effect blocks resume even after confirmed child exit', async () => {
+  await t.test('a surviving shell blocks checkout reuse and an unconfirmed effect prevents resume', async () => {
     const count = list().length;
     const crashed = await runPane({ ...launch, task: 'crash during tool', tools: ['bash'], cwd: 'project' }, runtime);
-    assert.ok(crashed.state === 'finished' && crashed.outcome === 'failed');
+    assert.equal(crashed.state, 'uncertain');
+    assert.equal(recoverPane(crashed.executionId, runtime).state, 'uncertain');
+    await assert.rejects(runPane({ ...launch, tools: ['write'], cwd: 'project' }, runtime), { code: 'CHECKOUT_UNCERTAIN' });
+    writeFileSync(join(checkout, 'release-shell'), '');
+    await until(() => recoverPane(crashed.executionId, runtime).state === 'finished');
+    const final = recoverPane(crashed.executionId, runtime);
+    assert.ok(final.state === 'finished' && final.outcome === 'failed');
     assert.equal(list().length, count + 1);
     assert.equal(read(join(checkout, 'started.txt')), 'started\n');
     const before = traces();
@@ -229,6 +237,7 @@ test('private Legacy server supervises real Pi children', { timeout: 75_000 }, a
     await assert.rejects(resumePane(request, { ...runtime, apiKey: '' }), { code: 'MISSING_AUTH' });
     await assert.rejects(resumePane(request, { ...runtime, model: { ...runtime.model, id: 'other' } }), { code: 'MODEL_MISMATCH' });
     await assert.rejects(resumePane(request, { ...runtime, model: { ...runtime.model, baseUrl: 'https://other.invalid' } }), { code: 'ENDPOINT_CHANGED' });
+    await assert.rejects(resumePane(request, { ...runtime, model: { ...runtime.model, api: 'openai-codex-responses', compat: {} } }), { code: 'ENDPOINT_CHANGED' });
     renameSync(checkout, `${checkout}.saved`);
     mkdirSync(checkout);
     await assert.rejects(resumePane(request, runtime), { code: 'CHECKOUT_CHANGED' });
@@ -344,12 +353,99 @@ test('private Legacy server supervises real Pi children', { timeout: 75_000 }, a
     assert.equal(git(checkout, 'rev-parse', `refs/heads/${branch}`), tip);
     assert.equal(read(join(checkout, 'tracked')), 'local only');
   });
+  await t.test('API dispatch, help, rate limits, paginated delivery and recovery share one session', async () => {
+    const initialCount = list().length;
+    const sessionId = 'api';
+    const options = { cwd, sessionId, resolve: async () => runtime };
+    const host = createHost(options);
+    const events: ExecutionEvent[] = [];
+    const unsubscribe = host.subscribe(event => events.push(event));
+    const delivered: ExecutionEvent[] = [];
+    const warnings: string[] = [];
+    const detach = connectDelivery(host, sessionId, (event, _result, acknowledge) => {
+      if (event.type === 'execution.finished') throw Error('offline');
+      delivered.push(event);
+      acknowledge();
+    }, code => warnings.push(code));
+    const request = { name: 'example', model: launch.model, task: 'contact parent', thinking: 'medium' as const, tools: [] };
+    const first = await host.launch(request);
+    assert.equal(first.state, 'starting');
+    assert.equal(host.list().length, 1);
+    assert.notEqual(host.result(first.executionId).state, 'finished');
+    await until(() => events.some(e => e.type === 'execution.finished'));
+    const blocked = host.result(first.executionId);
+    assert.ok('report' in blocked && blocked.outcome === 'blocked');
+    assert.match(blocked.report, /Which database/);
+    assert.equal(blocked.observedModel, request.model);
+    assert.equal(blocked.model, request.model);
+    assert.equal(blocked.thinking, 'medium');
+    assert.ok(blocked.durationMs && blocked.durationMs > 0);
+    assert.deepEqual(blocked.usage, { input: 24, output: 16, cacheRead: 0, cacheWrite: 0 });
+    assert.deepEqual(events.map(e => e.sequence), [1, 2, 3, 4]);
+    assert.deepEqual(events.map(e => e.type), ['execution.state_changed', 'execution.started', 'execution.notification', 'execution.finished']);
+    assert.ok(delivered[0]?.type === 'execution.notification' && delivered[0].message === 'Check the migration.');
+    assert.equal(delivered.length, 1);
+    assert.deepEqual(warnings, ['DELIVERY_FAILED']);
+    assert.deepEqual(host.list(), []);
+    assert.equal(host.list({ includeFinished: true })[0]?.state, 'finished');
+    const other = createHost({ ...options, sessionId: 'other-api' });
+    assert.deepEqual(other.list({ includeFinished: true }), []);
+    assert.throws(() => other.result(first.executionId), { code: 'SESSION_MISMATCH' });
+    detach();
+    unsubscribe();
+    const replay = () => connectDelivery(host, sessionId, (event, _result, acknowledge) => {
+      delivered.push(event);
+      acknowledge();
+    }, assert.fail);
+    replay()();
+    const disconnect = replay();
+    assert.equal(delivered.length, 2);
+    const second = await host.resume({ executionId: first.executionId, message: 'Use the test database.' });
+    assert.equal(second.assignmentId, first.assignmentId);
+    await until(() => delivered.length >= 3);
+    assert.equal(delivered[2]?.type, 'execution.finished');
+    assert.equal(events.length, 4);
+    const result = host.result(second.executionId, { limit: 10 });
+    assert.ok('report' in result && result.outcome === 'completed');
+    assert.equal(result.report, 'continued ');
+    assert.equal(result.nextOffset, 10);
+    assert.equal(result.length, 18010);
+    const end = host.result(second.executionId, { offset: 18008 });
+    assert.ok('report' in end && end.report === 'xx' && !('nextOffset' in end));
+    assert.throws(() => host.result(second.executionId, { limit: 16385 }), { code: 'INVALID_PAGE' });
+    assert.throws(() => host.result(second.executionId, { offset: -1 }), { code: 'INVALID_PAGE' });
+    const held = await host.launch({ ...request, task: 'hold' });
+    await until(() => host.result(held.executionId).state === 'running');
+    assert.equal(host.cancel(held.executionId).state, 'stopping');
+    await until(() => delivered.length === 4);
+    const cancelled = host.result(held.executionId);
+    assert.ok('outcome' in cancelled && cancelled.outcome === 'cancelled');
+    await assert.rejects(host.resume({ executionId: held.executionId }), { code: 'NOT_RESUMABLE' });
+    assert.equal(host.list({ includeFinished: true, assignmentId: first.assignmentId }).length, 2);
+    const early = await host.launch({ ...request, task: 'hold' });
+    host.cancel(early.executionId);
+    assert.equal(host.result(early.executionId).state, 'stopping');
+    await until(() => delivered.length === 5);
+    const stopped = host.result(early.executionId);
+    assert.ok('outcome' in stopped && stopped.outcome === 'cancelled');
+    assert.ok(!traces().includes(`${early.executionId} request`));
+    disconnect();
+    replay()();
+    assert.equal(delivered.length, 5);
+    await until(() => list().length === initialCount);
+  });
+  await t.test('Pi loads deferred tools, dispatches, reconnects on reload and delivers once', async () => {
+    const initialCount = list().length;
+    await checkExtension(runtime, parent.pane_id, until);
+    await until(() => list().length === initialCount);
+  });
   const before = traces();
   const retained = list().length;
   writeFileSync(join(root, 'wrong-pane'), '');
   const unknown = await runPane(launch, runtime);
   assert.equal(unknown.state, 'uncertain');
   assert.deepEqual(recoverPane(unknown.executionId, runtime), unknown);
+  await assert.rejects(runPane({ ...launch, tools: ['write'] }, runtime), { code: 'CHECKOUT_UNCERTAIN' });
   await assert.rejects(resumePane({ executionId: unknown.executionId }, runtime), { code: 'NOT_FINISHED' });
   assert.equal(traces(), before);
   assert.equal(list().length, retained + 1);

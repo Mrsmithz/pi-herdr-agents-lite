@@ -3,11 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { zstdDecompressSync } from 'node:zlib';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { prepareChild, runChild, type ChildRuntime } from '../src/child.ts';
 import { paneTools } from '../src/pane-tools.ts';
 import { pinTransport } from '../src/transport.ts';
+import { codexKey, codexResponse } from './codex.ts';
 
 const launch = { name: 'review', task: 'Read the fixture', instructions: 'Report the result',
   model: 'fixture/alpha', thinking: 'medium', tools: ['read'] };
@@ -166,6 +168,36 @@ test('only off is valid for a non-reasoning model', async () => {
   assert.deepEqual(result, { kind: 'report', report: 'answer' });
   assert.equal(requests.length, 1);
   assert.equal('reasoning_effort' in await requests[0]?.json(), false);
+});
+
+test('Codex checks the compressed SSE payload on retries and rejects effort changes in history', async () => {
+  const { runtime, requests } = fixture();
+  runtime.model = { ...runtime.model, api: 'openai-codex-responses', compat: { supportsMidConvoEffort: true },
+    thinkingLevelMap: { off: null, minimal: 'low' } };
+  runtime.apiKey = codexKey;
+  runtime.fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    if (requests.length === 1) return new Response('busy', { status: 429, headers: { 'retry-after-ms': '1' } });
+    return codexResponse();
+  };
+  const history: NonNullable<ChildRuntime['history']> = [];
+  runtime.checkpoint = async message => { history.push(message); };
+  await assert.rejects(runChild({ ...launch, thinking: 'minimal' }, runtime), { code: 'UNSUPPORTED_THINKING' });
+  assert.deepEqual(await runChild(launch, runtime), { kind: 'report', report: 'done' });
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.url, 'https://fixture.invalid/v1/codex/responses');
+    assert.equal(request.redirect, 'error');
+    assert.equal(request.headers.get('content-encoding'), 'zstd');
+    const body = JSON.parse(zstdDecompressSync(await request.bytes()).toString());
+    assert.equal(body.model, 'alpha');
+    assert.equal(body.reasoning.effort, 'medium');
+  }
+  const message = history[0];
+  assert.ok(message?.role === 'assistant');
+  message.providerThinkingLevel = 'high';
+  assert.deepEqual(await runChild(launch, { ...runtime, history }), { kind: 'failed', code: 'REQUEST_POLICY' });
+  assert.equal(requests.length, 2);
 });
 
 test('rejects a redirect instead of forwarding credentials', async () => {

@@ -1,6 +1,8 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { zstdDecompressSync } from 'node:zlib';
+import { codexKey, codexResponse } from '../codex.ts';
 
 const root = process.env.XDG_RUNTIME_DIR!;
 const id = process.argv[2]!;
@@ -21,18 +23,26 @@ const steps = [
 function response(content: string, name?: string, args?: object) {
   const delta = name ? { tool_calls: [{ index: 0, id: `call_${name}`, type: 'function',
     function: { name, arguments: JSON.stringify(args) } }] } : { content };
-  const event = { choices: [{ index: 0, delta, finish_reason: name ? 'tool_calls' : 'stop' }] };
+  const event = { usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }, choices: [{ index: 0, delta, finish_reason: name ? 'tool_calls' : 'stop' }] };
   return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`,
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
-  const body = await request.json();
   const record = join(root, 'pi', 'pi-herdr-agents-lite', 'executions', `${id}.json`);
   const { state, child, pane, tools } = JSON.parse(readFileSync(record, 'utf8'));
+  if (request.url === 'https://fixture.invalid/v1/codex/responses') {
+    const body = JSON.parse(zstdDecompressSync(await request.bytes()).toString());
+    if (request.headers.get('authorization') !== `Bearer ${codexKey}` || state !== 'running' ||
+        body.model !== 'beta' || body.reasoning.effort !== 'medium' || child.pid !== process.pid ||
+        body.tools.map((tool: { name: string }) => tool.name).join() !== 'read,agent_notify,agent_ping') return Response.error();
+    trace('codex');
+    return codexResponse();
+  }
+  const body = await request.json();
   const advertised = body.tools?.map((tool: { function: { name: string } }) => tool.function.name) ?? [];
-  if (JSON.stringify(tools) !== JSON.stringify(advertised)) {
+  if (JSON.stringify([...tools, 'agent_notify', 'agent_ping']) !== JSON.stringify(advertised)) {
     trace('incorrect-tools');
     return Response.error();
   }
@@ -44,6 +54,14 @@ globalThis.fetch = async (input, init) => {
   }
   trace('request');
   const task = body.messages[0].content;
+  if (task === 'contact parent') {
+    const last = body.messages.at(-1);
+    if (body.messages.length === 1) return response('', 'agent_notify', { message: 'Check the migration.' });
+    if (last.role === 'user') return response('', 'agent_notify', { message: 'Too soon.' });
+    if (String(last.content).includes('NOTIFICATION_LIMIT')) return response('continued ' + 'x'.repeat(18000));
+    if (body.messages.length > 3) return response('unexpected request');
+    return response('', 'agent_ping', { message: 'Reviewed migration. Which database should I use?' });
+  }
   if (task === 'pause after write') {
     if (body.messages.length === 1) {
       trace('write');
@@ -56,7 +74,7 @@ globalThis.fetch = async (input, init) => {
       await delay(15_000, undefined, { signal: request.signal });
     }
     const history = JSON.stringify(body.messages);
-    if (advertised.join() !== 'write' || !history.includes('Successfully wrote') ||
+    if (advertised.join() !== 'write,agent_notify,agent_ping' || !history.includes('Successfully wrote') ||
         !history.includes('Reassess') || !history.includes('HEAD changed') || !history.includes('finish now')) {
       return response('lost history or permissions');
     }
@@ -85,7 +103,7 @@ globalThis.fetch = async (input, init) => {
       if (existsSync('started.txt')) process.exit(7);
     }, 10);
     timer.unref();
-    return response('', 'bash', { command: 'echo started > started.txt; sleep 1' });
+    return response('', 'bash', { command: 'echo started > started.txt; for i in {1..100}; do [[ -f release-shell ]] && break; sleep 0.1; done' });
   }
   if (task === 'ignore stop') {
     process.on('SIGTERM', () => trace('term'));

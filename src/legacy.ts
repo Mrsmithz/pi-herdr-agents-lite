@@ -97,6 +97,18 @@ export async function removeWorkspace({ pane, path }: Workspace) {
       result.forced !== false) throw Error('HERDR_TARGET');
 }
 
+export async function currentWorkspace() {
+  try {
+    if (process.platform !== 'linux' || !process.env.HERDR_PANE_ID ||
+        (await herdr('--version')).trim() !== 'herdr 0.9.5') throw Error();
+    const { pane: current } = await query('pane', 'current', '--current');
+    if (current.pane_id !== process.env.HERDR_PANE_ID || !/^w\d+$/.test(current.workspace_id)) throw Error();
+    return current.workspace_id as string;
+  } catch {
+    throw Object.assign(Error('Run inside a Legacy Herdr 0.9.5 pane on Linux.'), { code: 'HERDR_UNAVAILABLE' });
+  }
+}
+
 export class LegacyPanes {
   readonly workspace: string;
   #active = new Set<Pane>();
