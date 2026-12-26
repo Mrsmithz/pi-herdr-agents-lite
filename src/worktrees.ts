@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkS
 import { join } from 'node:path';
 import { files, refuse, save, storageRoot, validId, type Execution, type RecordData } from './execution.ts';
 import { checkout, digest } from './history.ts';
+import { hasChildren } from './identity.ts';
 import type { LaunchRequest } from './launch.ts';
 import { createWorkspace, removeWorkspace, verifyWorkspace, type Workspace } from './legacy.ts';
 
@@ -147,7 +148,7 @@ function safeToRemove(tree: Managed) {
   const flags = ['locked', 'MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START',
     'rebase-apply', 'rebase-merge', 'sequencer', 'index.lock', 'HEAD.lock'];
   if (flags.some(file => existsSync(join(admin, file)))) refuse('WORKTREE_LOCKED');
-  if (readFileSync(`/proc/${shell.pid}/task/${shell.pid}/children`, 'utf8').trim()) refuse('WORKTREE_BUSY');
+  if (hasChildren(shell.pid)) refuse('WORKTREE_BUSY');
   if (git(path, 'status', '--porcelain=v1', '-z', '--ignored', '--untracked-files=all', '--ignore-submodules=none') ||
       git(path, 'clean', '--dry-run', '-d', '-x') ||
       git(path, 'ls-files', '-v', '--stage', '-z').split('\0').some(line => line && !/^H (100644|100755|120000) /.test(line))) {

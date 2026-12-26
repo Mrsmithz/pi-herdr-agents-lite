@@ -1,12 +1,15 @@
 import { realpathSync } from 'node:fs';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { arr, compile, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { Type, type Static, type TSchema } from 'typebox';
 import { connectDelivery, createHost, errorDetails, type Host, type Requirements } from './api.ts';
 import { refuse } from './execution.ts';
 import { codingTools, thinkingLevels } from './launch.ts';
 import { supportedModel } from './transport.ts';
 import { currentWorkspace, LegacyPanes } from './legacy.ts';
+import { watchAgents } from './widget.ts';
 
+const requirements = compile(obj({ apiVersion: int(), requires: opt(arr(str())) }, { open: true }));
 const text = Type.String({ minLength: 1 });
 const strict = { additionalProperties: false };
 const id = Type.Object({ executionId: text }, strict);
@@ -18,8 +21,9 @@ const launch = Type.Object({
   worktree: Type.Optional(Type.Object({ branch: text, base: Type.Optional(text) }, strict)),
 }, strict);
 
-function register(pi: ExtensionAPI, active: () => Host, registered: Set<string>) {
-  const names = new Set(pi.getAllTools().map(tool => tool.name));
+function register(pi: ExtensionAPI, getHost: () => Host, registered: Set<string>) {
+  const tools = pi.getAllTools();
+  const names = new Set(tools.map(tool => tool.name));
   const conflicts: string[] = [];
   function tool<T extends TSchema>(name: string, description: string, parameters: T,
     call: (host: Host, request: Static<T>) => unknown) {
@@ -28,14 +32,14 @@ function register(pi: ExtensionAPI, active: () => Host, registered: Set<string>)
     pi.registerTool({ name, label: name, description, parameters, exposure: 'deferred',
       async execute(_id, request) {
         let details: unknown;
-        try { details = await call(active(), request); }
+        try { details = await call(getHost(), request); }
         catch (error) { details = { error: errorDetails(error) }; }
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details };
       },
     });
     registered.add(name);
   }
-  tool('agent_launch', 'Start a standalone child with an exact provider/model, effort and explicit tools. Wait for automatic delivery; never retry uncertain work.', launch,
+  tool('agent_launch', 'Delegate a task to a standalone Herdr subagent with an exact provider/model, effort and explicit tools. Wait for automatic delivery; never retry uncertain work.', launch,
     (host, request) => host.launch(request));
   tool('agent_list', 'List active executions in this session, optionally including finished ones.',
     Type.Object({ assignmentId: Type.Optional(text), includeFinished: Type.Optional(Type.Boolean()) }, strict), (host, request) => host.list(request));
@@ -49,6 +53,10 @@ function register(pi: ExtensionAPI, active: () => Host, registered: Set<string>)
   tool('agent_worktree_list', 'List this session’s managed checkouts in the trusted repository.', empty, host => host.listWorktrees());
   tool('agent_worktree_remove', 'Ask the developer to remove a safe retained checkout. Keep its branch.',
     Type.Object({ worktreeId: text }, strict), (host, p) => host.removeWorktree(p.worktreeId));
+  const active = pi.getActiveTools();
+  if (registered.size && !active.includes('tool_search') && tools.some(t => t.name === 'tool_search' && t.reachesTools)) {
+    pi.setActiveTools([...active, 'tool_search']);
+  }
   return conflicts;
 }
 
@@ -108,15 +116,11 @@ export default function extension(pi: ExtensionAPI) {
       const { respond } = request;
       if (!('apiVersion' in request)) return respond({ error: errorDetails(Error('UNSUPPORTED_API_VERSION')) });
       let api: Host;
-      try { api = makeHost(request as Requirements); }
+      if (!requirements.check(request)) return respond({ error: errorDetails(Error('UNSUPPORTED_CAPABILITY')) });
+      try { api = makeHost(request); }
       catch (error) { return respond({ error: errorDetails(error) }); }
       respond({ api });
     });
-    const status = new Map<string, string>();
-    const render = () => {
-      const states = [...status.values()];
-      ctx.ui.setStatus('pi-herdr-agents-lite', states.length ? `Agents: ${states.length}${states.includes('uncertain') ? ' · uncertain' : ''}` : undefined);
-    };
     let unsubscribe: (() => void) | undefined;
     let unwatch: (() => void) | undefined;
     detach = () => {
@@ -126,17 +130,9 @@ export default function extension(pi: ExtensionAPI) {
       unsubscribe?.();
       unwatch?.();
       pending.clear();
-      status.clear();
-      render();
     };
     if (!ctx.isProjectTrusted()) return;
-    for (const item of session.list()) status.set(item.executionId, item.state);
-    render();
-    unwatch = session.subscribe(event => {
-      if (event.state === 'finished') status.delete(event.executionId);
-      else status.set(event.executionId, event.state);
-      render();
-    });
+    if (ctx.hasUI) unwatch = watchAgents(ctx, session);
     unsubscribe = connectDelivery(session, ctx.sessionManager.getSessionId(), (event, result, acknowledge) => {
       const key = JSON.stringify(event);
       pending.set(key, acknowledge);

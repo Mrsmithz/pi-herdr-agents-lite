@@ -137,7 +137,7 @@ export function files(executionId: string) {
       try {
         writeFileSync(next, successor, { flag: 'wx', mode: 0o600 });
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') refuse('SUPERSEDED');
+        if (error instanceof Error && 'code' in error && error.code === 'EEXIST') refuse('SUPERSEDED');
         throw error;
       }
     },

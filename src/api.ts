@@ -2,6 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { eventAt, executionIds, files, interruptPane, listeners, recordsFor, recoverPane, refuse, validId,
   type Execution, type ExecutionEvent, type RecordData, type Stop } from './execution.ts';
 import { LaunchError, parseLaunch, parseResume, type LaunchRequest } from './launch.ts';
+import { supportedPlatform } from './identity.ts';
 import { supportedApis } from './transport.ts';
 import type { PaneRuntime } from './supervisor.ts';
 import { listWorktrees, removeWorktree, type RepositoryAccess } from './worktrees.ts';
@@ -26,8 +27,8 @@ export function errorDetails(error: unknown) {
 }
 
 function metadata(record: RecordData) {
-  const { name, model, thinking, state } = record;
-  return { ...executionIds(record), name, model, thinking, state };
+  const { name, model, thinking, state, startedAt } = record;
+  return { ...executionIds(record), name, model, thinking, state, startedAt };
 }
 
 function page(record: RecordData, offset: number, limit: number) {
@@ -48,7 +49,7 @@ function page(record: RecordData, offset: number, limit: number) {
 
 export function createHost(options: HostOptions, requirements: Requirements = { apiVersion: 1 }) {
   if (requirements.apiVersion !== 1) refuse('UNSUPPORTED_API_VERSION');
-  const supported = process.platform === 'linux' ? features : [];
+  const supported = supportedPlatform() ? features : [];
   if (requirements.requires !== undefined && (!Array.isArray(requirements.requires) ||
       requirements.requires.some(name => !supported.some(feature => feature === name)))) refuse('UNSUPPORTED_CAPABILITY');
   const { sessionId, cwd, trustedRepository, resolve, authorizeRemoval, isCurrent } = options;
@@ -62,7 +63,7 @@ export function createHost(options: HostOptions, requirements: Requirements = { 
   }
   async function start(request: LaunchRequest | { executionId: string; message?: string }) {
     current();
-    if (process.platform !== 'linux') refuse('UNSUPPORTED_PLATFORM');
+    if (!supportedPlatform()) refuse('UNSUPPORTED_PLATFORM');
     const target = 'executionId' in request ? load(request.executionId) : request;
     const { runPane, resumePane } = await import('./supervisor.ts');
     const resolved = await resolve(target.model);
