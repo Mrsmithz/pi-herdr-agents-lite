@@ -2,21 +2,18 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**Development checkout, Linux only.** The package is private. A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. macOS, interactive TUI behavior and release readiness remain unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
+**Version 0.1.0 · Linux only.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. macOS and attached TUI behavior remain unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
 
-## Try the extension
+## Install
 
-Use Node.js 24.19.0, Pi 1.11.0 and Legacy Herdr 0.9.5. From this checkout, outside `node_modules`, install the pinned dependencies:
-
-```sh
-corepack pnpm install --frozen-lockfile --ignore-scripts
-```
-
-In a Legacy Herdr pane, open a trusted project and load the extension from its absolute path:
+Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr 0.9.5. The child uses the launching Pi installation’s runtime packages. Install the pinned version, then start Pi from a trusted project inside a Legacy Herdr pane:
 
 ```sh
-pi -e /absolute/path/to/pi-herdr-agents-lite/src/extension.ts
+pi install npm:pi-herdr-agents-lite@0.1.0
+pi
 ```
+
+For a single session without changing your Pi settings, use `pi -e npm:pi-herdr-agents-lite@0.1.0`.
 
 Use a trusted server, shell and Pi model registry. Real launches use the configured provider and can incur charges. The extension supports `openai-completions` with standard OpenAI reasoning fields and `openai-codex-responses` over SSE. It rejects unsupported or remapped effort levels. It checks the model and effort at dispatch and on serialized requests, including retries. These checks do not attest to what runs on the provider's servers.
 
@@ -71,7 +68,7 @@ if (!host || replies.length !== 1) throw Error('Expected one compatible host');
 const capabilities = host.capabilities();
 ```
 
-The type is exported by `src/api.ts`; use a local source import if the checkout is not linked as a package. API v1 provides `launch`, `list`, `interrupt`, `resume`, `cancel`, `result`, `listWorktrees`, `removeWorktree` and `subscribe`. Unsubscribe with the function returned by `subscribe`. Events include execution identity and a per-execution sequence number. Deduplicate on both. Tools return failures in `details.error`; API calls throw or reject. `createHost` is for trusted embedders that supply their own session, resolver and permission checks.
+The package exports `Host` and its API types. API v1 provides `launch`, `list`, `interrupt`, `resume`, `cancel`, `result`, `listWorktrees`, `removeWorktree` and `subscribe`. Unsubscribe with the function returned by `subscribe`. Events include execution identity and a per-execution sequence number. Deduplicate on both. Tools return failures in `details.error`; API calls throw or reject. `createHost` is for trusted embedders that supply their own session, resolver and permission checks.
 
 ## Supervision and recovery
 
@@ -89,9 +86,13 @@ Start Pi at a trusted Git checkout root. Add `"worktree": { "branch": "feature/e
 
 Removal requires explicit approval and revalidation. The host refuses active, uncertain, dirty, locked or conflicting checkouts, including ignored files. It never forces removal or deletes the branch. Keep unrelated processes out during cleanup: Git and Herdr cannot atomically exclude external changes. Inspect orphaned entries manually.
 
-## Offline checks
+## Development and offline checks
+
+From a source checkout, run the following commands. Load the source directly with `pi -e /absolute/path/to/pi-herdr-agents-lite/src/extension.ts`.
 
 ```sh
+corepack pnpm install --frozen-lockfile --ignore-scripts
+corepack pnpm build
 corepack pnpm check
 corepack pnpm test
 corepack pnpm test:herdr

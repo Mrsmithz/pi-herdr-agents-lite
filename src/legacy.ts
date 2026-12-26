@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
-import { sep } from 'node:path';
+import { extname, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { getPackageDir } from '@earendil-works/pi-coding-agent';
 import { identify, observe, type Identity } from './identity.ts';
 
 const exec = promisify(execFile);
@@ -44,7 +45,7 @@ async function foreground(target: Pane) {
   return process_info;
 }
 
-const entry = `${import.meta.dirname}/pane-child.ts`;
+const entry = `${import.meta.dirname}/pane-child${extname(import.meta.filename)}`;
 
 function idle(info: { foreground_processes: { pid: number }[]; shell_pid: number }) {
   return info.foreground_processes.length === 1 && info.foreground_processes[0]?.pid === info.shell_pid;
@@ -160,7 +161,7 @@ export class LegacyPanes {
     if (!idle(info)) throw Error('HERDR_BUSY');
     const shell = identify(info.shell_pid);
     if (workspace && (shell.pid !== workspace.shell.pid || shell.start !== workspace.shell.start)) throw Error('HERDR_TARGET');
-    const args = [process.execPath, entry, executionId, socket];
+    const args = [process.execPath, entry, executionId, socket, getPackageDir()];
     await herdr('pane', 'run', target.pane_id, args.map(literal).join(' '));
     return shell;
   }
