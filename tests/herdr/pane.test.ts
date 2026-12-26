@@ -32,6 +32,7 @@ async function until(check: () => boolean, timeout = 6000) {
 const launch = { name: 'read only', task: 'wait for exit', model: 'fixture/alpha', thinking: 'medium', tools: [] };
 
 test('private Legacy server supervises real Pi children', { timeout: 100_000 }, async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw Error('Unexpected parent network request'); });
   mkdirSync(cwd);
   const server = spawn('herdr', ['server'], { cwd, stdio: 'ignore', env: {
     ...process.env, NODE_OPTIONS: `--import=${new URL('provider.ts', import.meta.url).href}`,

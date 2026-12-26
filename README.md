@@ -104,6 +104,6 @@ corepack pnpm test
 corepack pnpm test:herdr
 ```
 
-Unit tests use recording providers and synthetic credentials. The integration suite needs the binaries above, Git with `--no-lazy-fetch` support (tested with 2.47.3) and either Linux user and network namespaces or macOS `/usr/bin/sandbox-exec` with IP networking denied. It starts a private headless Herdr server with an isolated home, socket, Pi directory and disposable repositories. It exercises the Pi SDK, deferred tool dispatch, reload, delivery, child execution, failures, recovery and worktree cleanup. No live provider or existing Herdr session is required.
+Unit tests use recording providers and synthetic credentials. The integration suite needs the binaries above, Git with `--no-lazy-fetch` support (tested with 2.47.3) and either Linux or macOS. Linux runs in an isolated network namespace. macOS 27 blocks `/bin/ps` under `sandbox-exec`, so the macOS suite uses scripted child providers and rejects unexpected parent fetches without OS-level network isolation. It starts a private headless Herdr server with an isolated home, socket, Pi directory and disposable repositories. It exercises the Pi SDK, deferred tool dispatch, reload, delivery, child execution, failures, recovery and worktree cleanup. No live provider or existing Herdr session is required.
 
 [MIT license](LICENSE)
