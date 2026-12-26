@@ -40,7 +40,14 @@ async function confirmExit(child: Identity, socket: Socket) {
     if (socket.destroyed && !Number.isFinite(deadline)) deadline = performance.now() + 15_000;
     const state = observe(child);
     if (state === 'exited') return true;
-    if (state === 'uncertain') return observe(child) === 'exited';
+    if (state === 'uncertain') {
+      // Darwin can report an exiting process until its shell reaps it. Only ESRCH proves exit.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await delay(50);
+        if (observe(child) === 'exited') return true;
+      }
+      return false;
+    }
     await delay(50);
   }
   return false;

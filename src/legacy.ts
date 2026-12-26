@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { extname, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { getPackageDir } from '@earendil-works/pi-coding-agent';
 import { arr, bool, compile, int, nullable, obj, opt, str, type Static, type Validator } from '@earendil-works/pi-schema';
@@ -61,6 +62,19 @@ function idle(info: { foreground_processes: { pid: number }[]; shell_pid: number
   return info.foreground_processes.length === 1 && info.foreground_processes[0]?.pid === info.shell_pid;
 }
 
+async function newShell(target: Pane) {
+  let info = await foreground(target);
+  const shell = identify(info.shell_pid);
+  // Login-shell startup commands can still own the foreground when Herdr returns a new pane.
+  for (let attempt = 0; !idle(info); attempt++) {
+    if (attempt >= 20) throw Error('HERDR_BUSY');
+    await delay(50);
+    info = await foreground(target);
+    if (info.shell_pid !== shell.pid || observe(shell) !== 'alive') throw Error('HERDR_TARGET');
+  }
+  return shell;
+}
+
 export async function owns(target: Pane, child: Identity, executionId: string): Promise<boolean> {
   const info = await foreground(target);
   return info.foreground_processes.some(p =>
@@ -77,9 +91,7 @@ export async function createWorkspace(cwd: string, branch: string, base: string)
       tree.path !== result.root_pane.cwd || result.workspace.worktree?.checkout_path !== tree.path) {
     throw Error('HERDR_TARGET');
   }
-  const info = await foreground(target);
-  if (!idle(info)) throw Error('HERDR_BUSY');
-  return { path: tree.path, pane: target, shell: identify(info.shell_pid) };
+  return { path: tree.path, pane: target, shell: await newShell(target) };
 }
 
 export type Workspace = Awaited<ReturnType<typeof createWorkspace>>;
@@ -201,10 +213,7 @@ export class LegacyPanes {
       if (target !== workspace.pane || target.workspace_id === this.workspace) throw Error('HERDR_TARGET');
       await verifyWorkspace(workspace);
     } else if (!this.#active.has(target) || !await this.#present(target)) throw Error('HERDR_TARGET');
-    const info = await foreground(target);
-    if (!idle(info)) throw Error('HERDR_BUSY');
-    const shell = identify(info.shell_pid);
-    if (workspace && (shell.pid !== workspace.shell.pid || shell.start !== workspace.shell.start)) throw Error('HERDR_TARGET');
+    const shell = workspace?.shell ?? await newShell(target);
     const args = [process.execPath, entry, executionId, socket, getPackageDir()];
     await herdr('pane', 'run', target.pane_id, args.map(literal).join(' '));
     return shell;

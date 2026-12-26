@@ -420,7 +420,7 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
     const second = await host.resume({ executionId: first.executionId, message: 'Use the test database.' });
     assert.equal(second.assignmentId, first.assignmentId);
     await until(() => delivered.length >= 3);
-    assert.equal(delivered[2]?.type, 'execution.finished');
+    assert.equal(delivered[2]?.type, 'execution.finished', JSON.stringify({ event: delivered[2], trace: traces() }));
     assert.equal(events.length, 4);
     const result = host.result(second.executionId, { limit: 10 });
     assert.ok('report' in result && result.outcome === 'completed');
