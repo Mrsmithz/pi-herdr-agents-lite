@@ -2,11 +2,11 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**0.2.0: Linux and experimental macOS.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. An offline Linux smoke test with a scripted provider and an attached Herdr client verified the child’s sidebar entry, the Pi widget and parent focus. Native macOS remains unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
+**0.2.0: Linux and experimental macOS.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. An offline Linux smoke test with a scripted provider and an attached Herdr client verified the child’s sidebar entry, the Pi widget and parent focus. On [macOS 27.0.1 (Apple Silicon)](https://github.com/Mrsmithz/pi-herdr-agents-lite/actions/runs/51968519349), 37 unit and 14 integration tests passed with scripted providers, including pane ownership, shell cancellation, worktree cleanup and the packed extension. A live macOS provider and attached macOS UI have not been verified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
 
 ## Install
 
-Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr (tested with 0.9.5 on Linux). Lite checks the CLI’s pane capabilities and validates live process information rather than requiring an exact Herdr version. Herdr Core is not supported. The child uses the launching Pi installation’s runtime packages. Finish active executions before upgrading, then start Pi from a trusted project inside a Legacy Herdr pane:
+Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr (tested with 0.9.5 on Linux and macOS). Lite checks the CLI’s pane capabilities and validates live process information rather than requiring an exact Herdr version. Herdr Core is not supported. The child uses the launching Pi installation’s runtime packages. Finish active executions before upgrading, then start Pi from a trusted project inside a Legacy Herdr pane:
 
 ```sh
 pi install npm:pi-herdr-agents-lite@0.2.0
