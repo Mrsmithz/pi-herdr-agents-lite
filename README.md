@@ -17,7 +17,9 @@ pi
 
 For a single session, use `pi -e npm:pi-herdr-agents-lite@0.3.0`.
 
-Load only one copy. Ask Pi to search for `Herdr subagent` without launching one. Lite activates Pi’s built-in `tool_search` when available and leaves the eight agent tools deferred. `-ne` disables the built-in; explicit tool exclusions still apply. SDK hosts can add Pi’s `createToolSearchExtension()`.
+Load only one copy. Ask Pi to search for `Herdr subagent` without launching one. Lite activates Pi’s built-in `tool_search` when available and leaves the eight agent tools deferred. With `-ne`, explicitly add `-e builtin:tool-search`; explicit tool exclusions still apply. SDK hosts can add Pi’s `createToolSearchExtension()`.
+
+If `agent_launch` returns `HERDR_UNAVAILABLE`, check that Pi started inside a **Legacy Herdr** pane and inherited `HERDR_PANE_ID`. Lite uses the pane’s absolute `HERDR_BIN_PATH` when present, otherwise `herdr` on Pi’s `PATH`. Check `herdr pane current --current` and `herdr pane process-info --current` in that pane. Process information can include private command arguments; don’t paste its raw output into a bug report.
 
 Use a trusted server, shell and Pi model registry. Real launches use the configured provider and can incur charges. The extension supports `openai-completions` with standard OpenAI reasoning fields and `openai-codex-responses` over SSE. It also supports `openai-responses`, including GitHub Copilot GPT models. For example, use `github-copilot/gpt-6-luna` with `low`. Pi omits the effort for `off` on Copilot Responses reasoning models, so Lite rejects that setting rather than relying on a provider default. It rejects unsupported or remapped effort levels. It checks the model and effort at dispatch and on serialized requests, including retries. These checks do not attest to what runs on the provider's servers.
 
@@ -76,9 +78,13 @@ The package exports `Host` and its API types. API v1 provides `launch`, `list`, 
 
 ## Supervision and recovery
 
-Running children appear by name in Herdr’s **Agents** sidebar. Ordinary children split the caller’s tab without taking focus or creating a tab. Managed worktrees use their own workspace. Each pane shows the agent name, model, thinking level and tool status without printing prompts or tool contents.
+Running children appear by name in Herdr’s **Agents** sidebar. Ordinary children split the caller’s tab without taking focus or creating a tab. Managed worktrees use their own workspace. Each child pane uses Pi’s terminal components to show the task, streaming Markdown, tool calls, live shell output, elapsed time and edit diffs. Successful file reads are collapsed by default. Press `Ctrl+O` in the child pane to expand or collapse tool output. Commands, file contents and output can contain sensitive information. Treat the pane and its scrollback as private.
+
+The pane is read-only, not a second interactive Pi session. Above the working indicator it shows the child’s name and configured coding tool count. The footer shows the working directory, model, thinking level, cumulative token usage (including resumed history) and estimated context usage. Context uses the last reported token count plus estimates for newer messages. These displays make no extra model requests.
 
 Pi shows a **Subagents** widget above the editor with elapsed time, name, model, thinking level and state. It restores active rows on reload and disappears when the last execution finishes. The clock updates locally without polling Herdr or calling a model.
+
+Ordinary panes close automatically when the child finishes successfully. Use `agent_result` to read the report afterward.
 
 The parent verifies the pane, command, PID and process start time before sending credentials over a private Unix socket. The child must complete preflight and receive authorization before its first model request. `completed` requires both a report and confirmed exit. Failed and uncertain panes remain available for inspection.
 

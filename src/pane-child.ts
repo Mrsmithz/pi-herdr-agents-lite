@@ -14,7 +14,7 @@ const parentURL = pathToFileURL(join(piDir, 'package.json')).href;
 const source = new URL('./', import.meta.url).href;
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(source) && /^@earendil-works\/pi-(ai|agent-core|coding-agent)(\/|$)/.test(specifier)) {
+    if (context.parentURL?.startsWith(source) && /^@earendil-works\/pi-(ai|agent-core|coding-agent|tui)(\/|$)/.test(specifier)) {
       return next(specifier, { ...context, parentURL });
     }
     return next(specifier, context);
@@ -41,14 +41,14 @@ try {
   if (launch.tools.includes('bash') && !lease) throw Error('INVALID_CONFIG');
   process.env.PI_OFFLINE = '1';
   const createTool = launch.tools.length ? await (await import('./pane-tools.ts')).paneTools(launch.tools, lease) : () => undefined;
+  const { paneActivity } = await import('./activity.ts');
+  const model = config.model as ChildRuntime['model'];
   const start = prepareChild(launch, {
-    cwd: process.cwd(), model: config.model as ChildRuntime['model'], apiKey: config.apiKey,
+    cwd: process.cwd(), model, apiKey: config.apiKey,
     fetch: globalThis.fetch, createTool, history: config.history,
     communication: config.quota as ChildRuntime['communication'],
+    observe: event => activity.observe(event),
     async checkpoint(message) {
-      if (message.role === 'toolResult' && launch.tools.some(name => name === message.toolName)) {
-        process.stdout.write(`${message.toolName} · ${message.isError ? 'error' : 'done'}\n`);
-      }
       send({ kind: 'checkpoint', message });
       if (await receive() !== 'saved') throw Error('CHECKPOINT_FAILED');
     },
@@ -57,8 +57,8 @@ try {
   if (await receive() !== 'start') throw Error('NOT_AUTHORIZED');
   socket.setTimeout(0);
   if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
-  process.stdout.write(`${launch.name} · running\n${launch.model} · ${launch.thinking}\n`);
-  const result = await start(stop.signal);
+  const activity = paneActivity(launch, stop, model.contextWindow, config.history);
+  const result = await start(stop.signal).finally(activity.close);
   socket.write(`${JSON.stringify(result)}\n`, () => socket.unref());
   process.stdout.write(`${result.kind === 'report' ? 'Report sent' : result.kind}\n`);
 } catch {

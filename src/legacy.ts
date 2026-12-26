@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { extname, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { extname, isAbsolute, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { getPackageDir } from '@earendil-works/pi-coding-agent';
@@ -9,7 +10,9 @@ import { identify, observe, supportedPlatform, type Identity } from './identity.
 const exec = promisify(execFile);
 
 async function herdr(...args: string[]) {
-  const { stdout } = await exec('herdr', args, { timeout: 5000 });
+  const binary = process.env.HERDR_BIN_PATH;
+  const command = binary && isAbsolute(binary) && existsSync(binary) ? binary : 'herdr';
+  const { stdout } = await exec(command, args, { timeout: 5000 });
   return stdout;
 }
 
@@ -131,16 +134,33 @@ export function supportsPanes(schema: unknown): boolean {
   return requiredMethods.every(name => methods.has(name));
 }
 
+export class HerdrUnavailable extends Error {
+  readonly code = 'HERDR_UNAVAILABLE';
+}
+
 export async function currentWorkspace() {
+  if (!supportedPlatform()) throw new HerdrUnavailable('Legacy Herdr requires Linux or macOS.');
+  const parent = process.env.HERDR_PANE_ID;
+  if (!parent) throw new HerdrUnavailable('HERDR_PANE_ID is missing. Start Pi inside a Legacy Herdr pane, not a regular terminal or Herdr Core.');
+  let failure = 'Cannot read the Legacy Herdr API. Check herdr api schema --json.';
   try {
-    if (!supportedPlatform() || !process.env.HERDR_PANE_ID ||
-        !supportsPanes(JSON.parse(await herdr('api', 'schema', '--json')))) throw Error();
+    if (!supportsPanes(JSON.parse(await herdr('api', 'schema', '--json')))) {
+      throw new HerdrUnavailable('The Herdr CLI lacks required pane capabilities. Check herdr --version (tested with Legacy Herdr 0.9.5).');
+    }
+    failure = 'Cannot reach the current pane. Check herdr pane current --current and the Herdr server connection.';
     const { pane: current } = await query(paneResult, 'pane', 'current', '--current');
-    if (current.pane_id !== process.env.HERDR_PANE_ID || !/^w\d+$/.test(current.workspace_id)) throw Error();
+    if (current.pane_id !== parent || !/^w\d+$/.test(current.workspace_id) || !parent.startsWith(`${current.workspace_id}:p`)) {
+      throw new HerdrUnavailable('Herdr returned a different pane or workspace. Restart Pi in a fresh Legacy Herdr pane.');
+    }
+    failure = 'Cannot verify the current pane. Check herdr pane process-info --current on the running server.';
     await foreground(current);
     return current.workspace_id;
-  } catch {
-    throw Object.assign(Error('Run inside a compatible Legacy Herdr pane on Linux or macOS (tested with 0.9.5 on Linux).'), { code: 'HERDR_UNAVAILABLE' });
+  } catch (error) {
+    if (error instanceof HerdrUnavailable) throw error;
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'EACCES')) {
+      throw new HerdrUnavailable('Cannot execute herdr. Check HERDR_BIN_PATH and the PATH inherited by Pi.');
+    }
+    throw new HerdrUnavailable(failure);
   }
 }
 

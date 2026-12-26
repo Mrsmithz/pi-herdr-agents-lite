@@ -95,6 +95,11 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     await assert.rejects(first.launch({ ...request, model: 'fixture/unavailable', thinking: 'medium' }), { code: 'MODEL_UNAVAILABLE' });
     const rejected = await run('agent_launch', { ...request, model: 'fixture/unavailable' });
     assert.deepEqual(rejected, { error: { code: 'MODEL_UNAVAILABLE', message: 'Model unavailable.' } });
+    delete process.env.HERDR_PANE_ID;
+    const missingPane = await run('agent_launch', request);
+    assert.deepEqual(missingPane, { error: { code: 'HERDR_UNAVAILABLE',
+      message: 'HERDR_PANE_ID is missing. Start Pi inside a Legacy Herdr pane, not a regular terminal or Herdr Core.' } });
+    process.env.HERDR_PANE_ID = paneId;
     await session.prompt('Delegate the fixture.');
     assert.equal(requests, 2);
     assert.ok(ack && typeof ack === 'object' && 'state' in ack && ack.state === 'starting' &&

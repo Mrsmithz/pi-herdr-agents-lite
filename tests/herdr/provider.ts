@@ -21,7 +21,7 @@ const steps = [
 ] as const;
 
 function response(content: string, name?: string, args?: object) {
-  const delta = name ? { tool_calls: [{ index: 0, id: `call_${name}`, type: 'function',
+  const delta = name ? { content, tool_calls: [{ index: 0, id: `call_${name}`, type: 'function',
     function: { name, arguments: JSON.stringify(args) } }] } : { content };
   const event = { usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }, choices: [{ index: 0, delta, finish_reason: name ? 'tool_calls' : 'stop' }] };
   return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`,
@@ -60,8 +60,16 @@ globalThis.fetch = async (input, init) => {
     trace('invalid');
     return Response.error();
   }
-  trace('request');
   const task = body.messages[0].content;
+  if (task === 'private assignment') {
+    const count = body.messages.filter((m: { role: string }) => m.role === 'tool').length;
+    if (!count) return response('Checking inputs.', 'read', { path: 'input.txt' });
+    if (count === 1) return response('', 'bash', {
+      command: 'printf "step:%s\\n" 42; touch working; while [ ! -f finish ]; do sleep 0.1; done',
+    });
+    return response('finished checks');
+  }
+  trace('request');
   if (task === 'contact parent') {
     const last = body.messages.at(-1);
     if (body.messages.length === 1) return response('', 'agent_notify', { message: 'Check the migration.' });

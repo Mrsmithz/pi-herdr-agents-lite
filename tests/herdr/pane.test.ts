@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkExtension } from './extension.ts';
 import { connectDelivery, createHost, type ExecutionEvent } from '../../src/api.ts';
-import { LegacyPanes, type Pane } from '../../src/legacy.ts';
+import { currentWorkspace, LegacyPanes, type Pane } from '../../src/legacy.ts';
 import { identify, observe } from '../../src/identity.ts';
 import { interruptPane, listWorktrees, recoverPane, removeWorktree, resumePane, runPane, type PaneRuntime } from '../../src/supervisor.ts';
 
@@ -45,6 +45,22 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   await until(() => existsSync(process.env.HERDR_SOCKET_PATH!));
   assert.deepEqual(herdr('workspace', 'list').workspaces, []);
   const parent: Pane = herdr('workspace', 'create', '--label', 'Parent', '--cwd', cwd, '--focus').root_pane;
+  await t.test('a pane can reach its own Herdr binary without a shell PATH entry', async () => {
+    const path = process.env.PATH!;
+    const binary = execFileSync('/bin/sh', ['-c', 'command -v herdr'], { encoding: 'utf8' }).trim();
+    try {
+      process.env.HERDR_PANE_ID = parent.pane_id;
+      process.env.HERDR_BIN_PATH = binary;
+      process.env.PATH = join(root, 'missing');
+      assert.equal(await currentWorkspace(), parent.workspace_id);
+      delete process.env.HERDR_BIN_PATH;
+      await assert.rejects(currentWorkspace(), { code: 'HERDR_UNAVAILABLE', message: /PATH/ });
+    } finally {
+      process.env.PATH = path;
+      delete process.env.HERDR_BIN_PATH;
+      delete process.env.HERDR_PANE_ID;
+    }
+  });
   const list = (): (Pane & { focused: boolean; label?: string })[] => herdr('pane', 'list', '--workspace', parent.workspace_id).panes;
   const sidebar = (): { pane_id: string; title: string; agent_status: string; display_agent: string }[] => herdr('agent', 'list').agents;
   const runtime: PaneRuntime = {
@@ -80,7 +96,7 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   const research = agents.find(p => p.label === 'Research');
   assert.ok(research);
   const screen = () => execFileSync('herdr', ['pane', 'read', research.pane_id, '--source', 'visible'], { encoding: 'utf8' });
-  await until(() => screen().includes('Research · running'));
+  await until(() => screen().includes('[Research]') && screen().includes('Working'));
   assert.doesNotMatch(screen(), /synthetic-key|pane-child|wait for exit/);
   assert.equal(new Set(agents.map(p => p.tab_id)).size, 1);
   assert.equal(agents[0]?.tab_id, parent.tab_id);
@@ -101,6 +117,37 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   assert.ok(cancelled.state === 'finished' && cancelled.outcome === 'cancelled');
   assert.ok(traces().includes(`${cancelled.executionId} aborted`));
   assert.deepEqual(list().map(p => p.pane_id), [parent.pane_id]);
+  await t.test('the pane shows assistant progress and active tools before the shell finishes', async () => {
+    writeFileSync(join(cwd, 'input.txt'), 'private-file');
+    const run = runPane({ ...launch, name: 'Check', task: 'private assignment', tools: ['read', 'bash'] }, runtime);
+    try {
+      await until(() => existsSync(join(cwd, 'working')));
+      const pane = list().find(p => p.label === 'Check');
+      assert.ok(pane);
+      const visible = () => execFileSync('herdr', ['pane', 'read', pane.pane_id, '--source', 'visible'], { encoding: 'utf8' });
+      await until(() => visible().includes('step:42') && visible().includes('Elapsed'));
+      const output = visible();
+      assert.match(output, /Checking inputs\./);
+      assert.match(output, /read.*input\.txt/);
+      assert.match(output, /\$ printf/);
+      assert.match(output, /\[Check\] — 2 tools/);
+      assert.match(output, /─+ .*Working ─+/);
+      assert.match(output, /↑24 ↓16 0\.2%\/8\.2k/);
+      assert.match(output, /alpha • medium/);
+      assert.doesNotMatch(output, /private-file|synthetic-key|pane-child/);
+      const toggle = () => execFileSync('herdr', ['pane', 'send-keys', pane.pane_id, 'ctrl+o'], { timeout: 5000 });
+      toggle();
+      await until(() => visible().includes('private-file'));
+      toggle();
+      await until(() => !visible().includes('private-file'));
+    } finally {
+      writeFileSync(join(cwd, 'finish'), '');
+      const result = await run;
+      assert.ok(result.state === 'finished' && result.outcome === 'completed');
+      assert.equal(result.report, 'finished checks');
+      assert.deepEqual(list().map(p => p.pane_id), [parent.pane_id]);
+    }
+  });
   const force = new AbortController();
   const stuck = runPane({ ...launch, task: 'ignore stop' }, runtime, force.signal);
   await until(() => traces().split(' request').length === 4);
