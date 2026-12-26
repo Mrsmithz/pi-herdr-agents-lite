@@ -1,12 +1,26 @@
+import { registerHooks } from 'node:module';
 import { connect } from 'node:net';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { channel } from './channel.ts';
-import { prepareChild, type ChildRuntime } from './child.ts';
+import type { ChildRuntime } from './child.ts';
 import { identify } from './identity.ts';
 import { parseLaunch } from './launch.ts';
-import { paneTools } from './pane-tools.ts';
 
-const [, , executionId, path] = process.argv;
-if (!path || !executionId || !process.env.HERDR_PANE_ID) throw Error('INVALID_PANE');
+const [, , executionId, path, piDir] = process.argv;
+if (!path || !executionId || !piDir || !process.env.HERDR_PANE_ID) throw Error('INVALID_PANE');
+// Managed installs omit Pi peers. Resolve them from the launching Pi, not the task's checkout.
+const parentURL = pathToFileURL(join(piDir, 'package.json')).href;
+const source = new URL('./', import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.startsWith(source) && /^@earendil-works\/pi-(ai|agent-core|coding-agent)(\/|$)/.test(specifier)) {
+      return next(specifier, { ...context, parentURL });
+    }
+    return next(specifier, context);
+  },
+});
+const { prepareChild } = await import('./child.ts');
 const socket = connect(path);
 const stop = new AbortController();
 const { send, receive } = channel(socket, () => stop.abort());
@@ -26,9 +40,10 @@ try {
   const lease = 'shellLease' in config && typeof config.shellLease === 'string' ? config.shellLease : undefined;
   if (launch.tools.includes('bash') && !lease) throw Error('INVALID_CONFIG');
   process.env.PI_OFFLINE = '1';
+  const createTool = launch.tools.length ? await (await import('./pane-tools.ts')).paneTools(launch.tools, lease) : () => undefined;
   const start = prepareChild(launch, {
     cwd: process.cwd(), model: config.model as ChildRuntime['model'], apiKey: config.apiKey,
-    fetch: globalThis.fetch, createTool: await paneTools(launch.tools, lease), history: config.history,
+    fetch: globalThis.fetch, createTool, history: config.history,
     communication: config.quota as ChildRuntime['communication'],
     async checkpoint(message) {
       send({ kind: 'checkpoint', message });

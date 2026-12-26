@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Message } from '@earendil-works/pi-ai';
-import type { SessionManager } from '@earendil-works/pi-coding-agent';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { LaunchRequest } from './launch.ts';
 
 export function digest(text: string) {
@@ -46,7 +46,6 @@ function journal(session: SessionManager, previous: string) {
 }
 
 export async function newHistory(records: string, id: string, launch: LaunchRequest) {
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
   const session = SessionManager.create(launch.cwd!, records, { id });
   const log = journal(session, `${JSON.stringify(session.getHeader())}\n`);
   const timestamp = Date.now();
@@ -56,7 +55,6 @@ export async function newHistory(records: string, id: string, launch: LaunchRequ
 }
 
 export async function reopenHistory(records: string, id: string, cwd: string, ref: HistoryRef) {
-  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
   try {
     if (basename(ref.file) !== ref.file || !ref.file.endsWith(`_${id}.jsonl`)) throw Error();
     const path = join(records, ref.file);

@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import * as pi from '@earendil-works/pi-coding-agent';
 import { leasedCommand } from './shell-lease.ts';
 import type { ChildRuntime } from './child.ts';
 import type { LaunchRequest } from './launch.ts';
@@ -23,7 +24,6 @@ function searchBinary(agentDir: string, name: 'rg' | 'fd') {
 export async function paneTools(tools: LaunchRequest['tools'], shellLease?: string): Promise<ChildRuntime['createTool']> {
   const allowed = new Set(tools);
   if (!allowed.size) return () => undefined;
-  const pi = await import('@earendil-works/pi-coding-agent');
   return (name, cwd) => {
     if (!allowed.has(name)) return undefined;
     switch (name) {

@@ -29,7 +29,7 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
         return outcome.result;
       } })],
     noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    additionalExtensionPaths: [process.cwd()] });
+    additionalExtensionPaths: [process.env.LITE_TEST_PACKAGE ?? join(process.cwd(), 'src/extension.ts')] });
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
   const { session } = await createAgentSession({ cwd, agentDir, model, resourceLoader: loader, settingsManager,
