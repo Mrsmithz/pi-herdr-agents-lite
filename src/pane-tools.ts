@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import * as pi from '@earendil-works/pi-coding-agent';
-import { leasedCommand } from './shell-lease.ts';
+import { leasedCommand, mkfifo } from './shell-lease.ts';
 import type { ChildRuntime } from './child.ts';
 import type { LaunchRequest } from './launch.ts';
 
@@ -32,7 +32,7 @@ export async function paneTools(tools: LaunchRequest['tools'], shellLease?: stri
       case 'edit': return pi.createEditTool(cwd);
       case 'ls': return pi.createLsTool(cwd);
       case 'bash':
-        if (!executable('/bin/bash') || !executable('/usr/bin/flock')) return undefined;
+        if (!executable('/bin/bash') || !executable(mkfifo)) return undefined;
         return pi.createBashTool(cwd, { shellPath: '/bin/bash',
           spawnHook: context => shellLease ? { ...context, command: leasedCommand(shellLease, context.command) } : context,
         });

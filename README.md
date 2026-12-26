@@ -2,18 +2,20 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**Version 0.1.0 · Linux only.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. macOS and attached TUI behavior remain unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
+**0.2.0: Linux and experimental macOS.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. An offline Linux smoke test with a scripted provider and an attached Herdr client verified the child’s sidebar entry, the Pi widget and parent focus. Native macOS remains unverified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
 
 ## Install
 
-Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr 0.9.5. The child uses the launching Pi installation’s runtime packages. Install the pinned version, then start Pi from a trusted project inside a Legacy Herdr pane:
+Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr (tested with 0.9.5 on Linux). Lite checks the CLI’s pane capabilities and validates live process information rather than requiring an exact Herdr version. Herdr Core is not supported. The child uses the launching Pi installation’s runtime packages. Finish active executions before upgrading, then start Pi from a trusted project inside a Legacy Herdr pane:
 
 ```sh
-pi install npm:pi-herdr-agents-lite@0.1.0
+pi install npm:pi-herdr-agents-lite@0.2.0
 pi
 ```
 
-For a single session without changing your Pi settings, use `pi -e npm:pi-herdr-agents-lite@0.1.0`.
+For a single session, use `pi -e npm:pi-herdr-agents-lite@0.2.0`.
+
+Load only one copy. Ask Pi to search for `Herdr subagent` without launching one. Lite activates Pi’s built-in `tool_search` when available and leaves the eight agent tools deferred. `-ne` disables the built-in; explicit tool exclusions still apply. SDK hosts can add Pi’s `createToolSearchExtension()`.
 
 Use a trusted server, shell and Pi model registry. Real launches use the configured provider and can incur charges. The extension supports `openai-completions` with standard OpenAI reasoning fields and `openai-codex-responses` over SSE. It rejects unsupported or remapped effort levels. It checks the model and effort at dispatch and on serialized requests, including retries. These checks do not attest to what runs on the provider's servers.
 
@@ -27,13 +29,13 @@ The eight parent tools are deferred. Ask Pi to find `agent_launch`, or call it f
   "task": "Review the current changes and report defects. Do not edit files.",
   "model": "provider/model-id",
   "thinking": "medium",
-  "tools": ["read", "grep", "find", "ls"]
+  "tools": ["read"]
 }
 ```
 
 All five fields are required. Optional `instructions` add guidance, `cwd` changes the working directory and `worktree` requests an isolated checkout. `thinking` must be one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` and supported by the selected model. No model fallback or automatic work retry occurs.
 
-Use `tools: []` for reasoning without coding tools. Otherwise choose from `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`. The extension checks these against the parent's active tools. Children use Pi's built-ins, not parent extensions or nested delegation. This is **not a sandbox**: paths can be absolute, and `bash` can run arbitrary commands as the pane user. Shell tools require `/bin/bash` and `/usr/bin/flock`; search requires `rg` or `fd` (`fdfind` also works). The child sets `PI_OFFLINE=1` to prevent automatic tool downloads, not provider or shell network access.
+Use `tools: []` for reasoning without coding tools. Otherwise choose from `read`, `write`, `edit`, `bash`, `grep`, `find` and `ls`. The extension checks these against the parent's active tools. Children use Pi's built-ins, not parent extensions or nested delegation. This is **not a sandbox**: paths can be absolute, and `bash` can run arbitrary commands as the pane user. The `bash` tool needs `/bin/bash`, `/usr/bin/mkfifo` and a local filesystem supporting named pipes in the Pi agent directory. macOS process checks use `/bin/ps`. For file searches, enable the parent tools with `--tools +grep,+find,+ls` and install `rg` and `fd` (`fdfind` also works). The child sets `PI_OFFLINE=1` to prevent automatic tool downloads, not provider or shell network access.
 
 | Parent tool | Purpose |
 | --- | --- |
@@ -72,9 +74,13 @@ The package exports `Host` and its API types. API v1 provides `launch`, `list`, 
 
 ## Supervision and recovery
 
-Ordinary children share an unfocused `Agents` tab. The parent verifies the pane, command, PID and process start time before sending credentials over a private Unix socket. The child must complete preflight and receive authorization before its first model request. `completed` requires both a report and confirmed exit. Failed and uncertain panes remain available for inspection.
+Running children appear by name in Herdr’s **Agents** sidebar. Ordinary children split the caller’s tab without taking focus or creating a tab. Managed worktrees use their own workspace. Each pane shows the agent name, model, thinking level and tool status without printing prompts or tool contents.
 
-`stopping` is not proof of exit. Cancellation and parent connection loss abort the active request or tool. A responsive child still alive after five seconds signals itself with `SIGTERM`, then `SIGKILL` after another five. The parent never signals a numeric PID. Bash descendants that inherit the execution lock delay finalization until they release it. Deliberately detached programs that close inherited descriptors are outside this safeguard. Do not launch independent background writers.
+Pi shows a **Subagents** widget above the editor with elapsed time, name, model, thinking level and state. It restores active rows on reload and disappears when the last execution finishes. The clock updates locally without polling Herdr or calling a model.
+
+The parent verifies the pane, command, PID and process start time before sending credentials over a private Unix socket. The child must complete preflight and receive authorization before its first model request. `completed` requires both a report and confirmed exit. Failed and uncertain panes remain available for inspection.
+
+`stopping` is not proof of exit. Cancellation and parent connection loss abort the active request or tool. A responsive child still alive after five seconds signals itself with `SIGTERM`, then `SIGKILL` after another five. The parent never signals a numeric PID. Bash descendants that inherit the execution’s named pipe on file descriptor 9 delay finalization until they close it. Deliberately detached programs that close inherited descriptors are outside this safeguard. Do not launch independent background writers.
 
 If ownership, dispatch or exit is `uncertain`, inspect the pane and request the result again. Do not blindly relaunch. Reloading Pi reconnects to in-process supervisors and reconciles saved records; it never restarts work. Unacknowledged updates can be redelivered after a crash. Resume requires the original session, model, API, endpoint, effort, tool permissions, checkout and intact history. An unconfirmed tool effect blocks resume. A crash during a resume claim may require manual investigation.
 
@@ -98,6 +104,6 @@ corepack pnpm test
 corepack pnpm test:herdr
 ```
 
-Unit tests use recording providers and synthetic credentials. The integration suite needs the binaries above, Git with `--no-lazy-fetch` support (tested with 2.47.3) and Linux user and network namespaces. It starts a private headless Herdr server with an isolated home, socket, Pi directory and disposable repositories. It exercises the Pi SDK, deferred tool dispatch, reload, delivery, child execution, failures, recovery and worktree cleanup. No live provider or existing Herdr session is required.
+Unit tests use recording providers and synthetic credentials. The integration suite needs the binaries above, Git with `--no-lazy-fetch` support (tested with 2.47.3) and either Linux user and network namespaces or macOS `/usr/bin/sandbox-exec` with IP networking denied. It starts a private headless Herdr server with an isolated home, socket, Pi directory and disposable repositories. It exercises the Pi SDK, deferred tool dispatch, reload, delivery, child execution, failures, recovery and worktree cleanup. No live provider or existing Herdr session is required.
 
 [MIT license](LICENSE)

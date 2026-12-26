@@ -7,9 +7,9 @@ import { directory, prepareChild, type ChildRuntime } from './child.ts';
 import { communicationNames } from './communication.ts';
 import { executionIds, files, live, recordsFor, recoverPane, refuse, type Execution, type RecordData, type Result, type State } from './execution.ts';
 import { checkout, digest, newHistory, reopenHistory } from './history.ts';
-import { identify, observe, type Identity } from './identity.ts';
+import { identify, observe, supportedPlatform, type Identity } from './identity.ts';
 import { parseLaunch, parseResume, type LaunchRequest } from './launch.ts';
-import { LegacyPanes, owns, type Pane } from './legacy.ts';
+import { LegacyPanes, owns, releaseAgent, showAgent, type Pane } from './legacy.ts';
 import { paneTools } from './pane-tools.ts';
 import { reserveShell, shellReleased } from './shell-lease.ts';
 import { createManaged, resumeManaged, verifyCheckout, type Managed, type RepositoryAccess } from './worktrees.ts';
@@ -80,7 +80,7 @@ function checkTranscript(history: Message[], launch: LaunchRequest) {
 async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: AbortSignal, prior?: RecordData): Promise<Result> {
   const { sessionId, panes, apiKey, allowedTools, onStarted } = runtime;
   if (allowedTools && launch.tools.some(tool => !allowedTools.includes(tool))) refuse('TOOL_DENIED');
-  if (!sessionId.trim() || process.platform !== 'linux') throw Error('INVALID_HOST');
+  if (!sessionId.trim() || !supportedPlatform()) throw Error('INVALID_HOST');
   const source = directory(runtime.cwd, launch.cwd);
   const { worktree } = launch;
   delete launch.worktree;
@@ -169,7 +169,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
     }
     checkpoint('starting');
     if (stop.aborted) return store.finish(data);
-    const pane = managed?.pane ?? await panes.create(cwd).catch(() => undefined);
+    const pane = managed?.pane ?? await panes.create(cwd, launch.name).catch(() => undefined);
     if (!pane) return uncertain();
     data.pane = pane;
     checkpoint('starting');
@@ -185,6 +185,8 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
       checkpoint('starting');
 
       const run = async () => {
+        await showAgent(pane, executionId, launch.name).catch(() => {});
+        if (stop.aborted) return;
         send({ launch, model, apiKey, history, quota: data.quota, shellLease });
         const ready = await receive().catch(() => undefined);
         if (stop.aborted) return;
@@ -254,7 +256,9 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
         stop.removeEventListener('abort', cancel);
       }
     }).catch(() => false);
-    if (!exited || !data.shell || (shellLease && !shellReleased(shellLease))) return uncertain();
+    if (!exited || !data.shell) return uncertain();
+    await releaseAgent(pane, executionId).catch(() => {});
+    if (shellLease && !shellReleased(shellLease)) return uncertain();
     stop.removeEventListener('abort', recordStop);
     const result = store.finish(data);
     if (!managed && result.outcome !== 'failed') await panes.close(pane, data.shell).catch(() => {});

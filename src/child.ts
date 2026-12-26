@@ -85,9 +85,11 @@ async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnT
     beforeToolCall: async ({ toolCall }) => {
       if (contact?.question) return { block: true, terminate: true, reason: 'BLOCKED' };
       if (!allowed.has(toolCall.name)) return { block: true, terminate: true, reason: 'TOOL_DENIED' };
+      return undefined;
     },
     finishTurn: ({ toolResults }) => {
       if (contact?.question || signal?.aborted || toolResults.some(result => !allowed.has(result.toolName))) return { action: 'end' };
+      return undefined;
     },
   }, async event => {
     if (event.type !== 'message_end' || !runtime.checkpoint) return;

@@ -12,7 +12,7 @@ import { identify, observe } from '../../src/identity.ts';
 import { interruptPane, listWorktrees, recoverPane, removeWorktree, resumePane, runPane, type PaneRuntime } from '../../src/supervisor.ts';
 
 const root = process.env.XDG_RUNTIME_DIR!;
-assert.match(root, /^\/tmp\/lite-test\.[a-zA-Z0-9]+$/);
+assert.match(root, /^(?:\/private)?\/tmp\/lite-test\.[a-zA-Z0-9]+$/);
 assert.equal(process.env.HERDR_SOCKET_PATH, join(root, 'herdr.sock'));
 assert.equal(process.env.HOME, join(root, 'home'));
 const cwd = join(root, "caller ' dir");
@@ -44,9 +44,10 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   await until(() => existsSync(process.env.HERDR_SOCKET_PATH!));
   assert.deepEqual(herdr('workspace', 'list').workspaces, []);
   const parent: Pane = herdr('workspace', 'create', '--label', 'Parent', '--cwd', cwd, '--focus').root_pane;
-  const list = (): (Pane & { focused: boolean })[] => herdr('pane', 'list', '--workspace', parent.workspace_id).panes;
+  const list = (): (Pane & { focused: boolean; label?: string })[] => herdr('pane', 'list', '--workspace', parent.workspace_id).panes;
+  const sidebar = (): { pane_id: string; title: string; agent_status: string; display_agent: string }[] => herdr('agent', 'list').agents;
   const runtime: PaneRuntime = {
-    sessionId: 'session', cwd, panes: new LegacyPanes(parent.workspace_id), apiKey: 'synthetic-key',
+    sessionId: 'session', cwd, panes: new LegacyPanes(parent.workspace_id, parent.pane_id), apiKey: 'synthetic-key',
     model: { api: 'openai-completions', provider: 'fixture', id: 'alpha', name: 'Alpha',
       baseUrl: 'https://fixture.invalid/v1', reasoning: true, input: ['text'],
       contextWindow: 8192, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
@@ -66,7 +67,7 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
     assert.equal(traces(), '');
   });
   const control = new AbortController();
-  const held = runPane({ ...launch, task: 'hold' }, runtime, control.signal);
+  const held = runPane({ ...launch, name: 'Research', task: 'hold' }, runtime, control.signal);
   const delayed = runPane(launch, runtime);
   const results = join(data, 'results');
   await until(() => traces().split(' request').length === 3 && readdirSync(results).some(f => f.endsWith('.report.json')));
@@ -74,8 +75,18 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   assert.equal(panes.find(p => p.focused)?.pane_id, parent.pane_id);
   const agents = panes.filter(p => p.pane_id !== parent.pane_id);
   assert.equal(agents.length, 2);
+  assert.deepEqual(agents.map(p => p.label).sort(), ['Research', 'read only']);
+  const research = agents.find(p => p.label === 'Research');
+  assert.ok(research);
+  const screen = () => execFileSync('herdr', ['pane', 'read', research.pane_id, '--source', 'visible'], { encoding: 'utf8' });
+  await until(() => screen().includes('Research · running'));
+  assert.doesNotMatch(screen(), /synthetic-key|pane-child|wait for exit/);
   assert.equal(new Set(agents.map(p => p.tab_id)).size, 1);
-  assert.notEqual(agents[0]?.tab_id, parent.tab_id);
+  assert.equal(agents[0]?.tab_id, parent.tab_id);
+  const rows = sidebar();
+  assert.deepEqual(rows.map(row => row.pane_id).sort(), agents.map(p => p.pane_id).sort());
+  assert.deepEqual(rows.map(row => row.title).sort(), ['Research', 'read only']);
+  assert.ok(rows.every(row => row.agent_status === 'working' && row.display_agent === row.title));
   assert.equal(readdirSync(results).length, 1);
   writeFileSync(join(root, 'release'), '');
   const complete = await delayed;
@@ -83,6 +94,7 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   assert.equal(complete.report, 'fixture report');
   assert.ok(traces().includes(`${complete.executionId} exiting`));
   assert.equal(list().length, 2);
+  assert.deepEqual(sidebar().map(row => row.pane_id), [research.pane_id]);
   control.abort();
   const cancelled = await held;
   assert.ok(cancelled.state === 'finished' && cancelled.outcome === 'cancelled');
@@ -100,6 +112,7 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   assert.ok(crash.state === 'finished' && crash.outcome === 'failed');
   assert.equal(list().length, 2);
   assert.equal(list().find(p => p.focused)?.pane_id, parent.pane_id);
+  assert.deepEqual(sidebar(), []);
   for (const result of [complete, cancelled, killed, crash]) {
     const file = `${result.executionId}.json`;
     const record = read(join(data, 'executions', file));
@@ -110,12 +123,12 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   const owner = spawn(process.execPath, ['--input-type=module', '-e', `
     import { runPane } from './src/supervisor.ts';
     import { LegacyPanes } from './src/legacy.ts';
-    const { launch, runtime, workspace } = await new Response(process.stdin).json();
-    await runPane(launch, { ...runtime, panes: new LegacyPanes(workspace) });
+    const { launch, runtime, parent } = await new Response(process.stdin).json();
+    await runPane(launch, { ...runtime, panes: new LegacyPanes(parent.workspace_id, parent.pane_id) });
   `], { stdio: ['pipe', 'ignore', 'inherit'] });
   t.after(() => { owner.kill(); });
   const ownerExit = once(owner, 'exit');
-  owner.stdin.end(JSON.stringify({ launch: { ...launch, task: 'ignore stop' }, runtime, workspace: parent.workspace_id }));
+  owner.stdin.end(JSON.stringify({ launch: { ...launch, task: 'ignore stop' }, runtime, parent }));
   await until(() => traces().split(' request').length === 6);
   const abandoned = traces().trim().split('\n').at(-1)?.split(' ')[0];
   const orphan = JSON.parse(read(join(data, 'executions', `${abandoned}.json`)));
@@ -124,6 +137,7 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
   await ownerExit;
   await until(() => observe(orphan.child) === 'exited', 14_000);
   assert.ok(traces().includes(`${abandoned} term`));
+  await until(() => sidebar().length === 0);
   await t.test('recovery requires the owning session and never starts an execution', async () => {
     const before = traces();
     const different = { sessionId: 'other' };
@@ -295,11 +309,13 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
     assert.equal(read(join(path, 'once.txt')), 'initial');
     assert.equal(read(join(checkout, 'once.txt')), 'subsequent edit');
     assert.equal(list().find(p => p.focused)?.pane_id, parent.pane_id);
+    assert.deepEqual(sidebar().map(row => row.display_agent), [request.name]);
     await assert.rejects(removeWorktree(worktreeId, approved), { code: 'WORKTREE_BUSY' });
     interruptPane(executionId, trusted);
     const first = await run;
     assert.ok(first.state === 'finished' && first.outcome === 'interrupted');
     assert.equal(first.worktreeId, worktreeId);
+    assert.deepEqual(sidebar(), []);
     await assert.rejects(runPane(request, trusted), { code: 'BRANCH_EXISTS' });
     await assert.rejects(resumePane({ executionId }, runtime), { code: 'REPOSITORY_NOT_TRUSTED' });
     git(path, '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'new head');

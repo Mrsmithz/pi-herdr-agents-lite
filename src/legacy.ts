@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { extname, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { getPackageDir } from '@earendil-works/pi-coding-agent';
-import { identify, observe, type Identity } from './identity.ts';
+import { arr, bool, compile, int, nullable, obj, opt, str, type Static, type Validator } from '@earendil-works/pi-schema';
+import { identify, observe, supportedPlatform, type Identity } from './identity.ts';
 
 const exec = promisify(execFile);
 
@@ -11,24 +12,35 @@ async function herdr(...args: string[]) {
   return stdout;
 }
 
-async function query(...args: string[]) {
-  const response = JSON.parse(await herdr(...args));
-  if (!response?.result) throw Error('HERDR_RESPONSE');
+const open = { open: true };
+const id = str({ minLength: 1 });
+const pid = int({ minimum: 1, maximum: 0x7fff_ffff });
+const paneInfo = obj({ workspace_id: id, tab_id: id, pane_id: id, terminal_id: id,
+  cwd: opt(nullable(str())), foreground_cwd: opt(nullable(str())) }, open);
+const paneResult = compile(obj({ pane: paneInfo }, open));
+const paneList = compile(obj({ panes: arr(paneInfo) }, open));
+const processResult = compile(obj({ process_info: obj({ pane_id: id, shell_pid: pid,
+  foreground_processes: arr(obj({ pid, argv: opt(nullable(arr(str()))) }, open)) }, open) }, open));
+const workspaceInfo = obj({ workspace_id: id, tab_count: int(), pane_count: int(),
+  worktree: opt(nullable(obj({ checkout_path: id, is_linked_worktree: bool() }, open))) }, open);
+const workspaceList = compile(obj({ workspaces: arr(workspaceInfo) }, open));
+const createdTree = compile(obj({ root_pane: paneInfo, workspace: workspaceInfo,
+  worktree: obj({ path: id, branch: id, open_workspace_id: id, is_linked_worktree: bool() }, open) }, open));
+const removedTree = compile(obj({ type: id, path: id, workspace_id: id, forced: bool() }, open));
+
+async function query<T>(schema: Validator<T>, ...args: string[]): Promise<T> {
+  const response: unknown = JSON.parse(await herdr(...args));
+  if (!response || typeof response !== 'object' || !('result' in response) || !schema.check(response.result)) {
+    throw Error('HERDR_RESPONSE');
+  }
   return response.result;
 }
 
-export interface Pane {
-  workspace_id: string;
-  tab_id: string;
-  pane_id: string;
-  terminal_id: string;
-}
+export type Pane = Pick<Static<typeof paneInfo>, 'workspace_id' | 'tab_id' | 'pane_id' | 'terminal_id'>;
 
 function pane(value: Pane, workspace: string): Pane {
   const { workspace_id, tab_id, pane_id, terminal_id } = value;
-  if (workspace_id !== workspace || ![tab_id, pane_id, terminal_id].every(id => typeof id === 'string' && id.length)) {
-    throw Error('HERDR_TARGET');
-  }
+  if (workspace_id !== workspace) throw Error('HERDR_TARGET');
   return { workspace_id, tab_id, pane_id, terminal_id };
 }
 
@@ -38,10 +50,8 @@ function literal(value: string) {
 }
 
 async function foreground(target: Pane) {
-  const { process_info } = await query('pane', 'process-info', '--pane', target.pane_id);
-  if (process_info.pane_id !== target.pane_id || !Array.isArray(process_info.foreground_processes)) {
-    throw Error('HERDR_TARGET');
-  }
+  const { process_info } = await query(processResult, 'pane', 'process-info', '--pane', target.pane_id);
+  if (process_info.pane_id !== target.pane_id) throw Error('HERDR_TARGET');
   return process_info;
 }
 
@@ -53,13 +63,13 @@ function idle(info: { foreground_processes: { pid: number }[]; shell_pid: number
 
 export async function owns(target: Pane, child: Identity, executionId: string): Promise<boolean> {
   const info = await foreground(target);
-  return info.foreground_processes.some((p: { pid: number; argv: string[] }) =>
+  return info.foreground_processes.some(p =>
     p.pid === child.pid && Array.isArray(p.argv) && p.argv[0] === process.execPath &&
     p.argv[1] === entry && p.argv[2] === executionId) && observe(child) === 'alive';
 }
 
 export async function createWorkspace(cwd: string, branch: string, base: string) {
-  const result = await query('worktree', 'create', '--cwd', cwd, '--branch', branch, '--base', base,
+  const result = await query(createdTree, 'worktree', 'create', '--cwd', cwd, '--branch', branch, '--base', base,
     '--no-focus', '--trust-repository');
   const tree = result.worktree;
   const target = pane(result.root_pane, result.workspace.workspace_id);
@@ -69,17 +79,17 @@ export async function createWorkspace(cwd: string, branch: string, base: string)
   }
   const info = await foreground(target);
   if (!idle(info)) throw Error('HERDR_BUSY');
-  return { path: tree.path as string, pane: target, shell: identify(info.shell_pid) };
+  return { path: tree.path, pane: target, shell: identify(info.shell_pid) };
 }
 
 export type Workspace = Awaited<ReturnType<typeof createWorkspace>>;
 
 export async function verifyWorkspace({ path, pane: target, shell }: Workspace) {
-  const { workspaces } = await query('workspace', 'list');
-  const workspace = workspaces.find((w: Pane) => w.workspace_id === target.workspace_id);
+  const { workspaces } = await query(workspaceList, 'workspace', 'list');
+  const workspace = workspaces.find(w => w.workspace_id === target.workspace_id);
   if (workspace?.worktree?.checkout_path !== path || !workspace.worktree.is_linked_worktree ||
       workspace.tab_count !== 1 || workspace.pane_count !== 1) throw Error('HERDR_TARGET');
-  const { panes } = await query('pane', 'list');
+  const { panes } = await query(paneList, 'pane', 'list');
   let found = false;
   for (const p of panes) {
     if (p.pane_id === target.pane_id && p.terminal_id === target.terminal_id && p.tab_id === target.tab_id &&
@@ -93,31 +103,61 @@ export async function verifyWorkspace({ path, pane: target, shell }: Workspace) 
 }
 
 export async function removeWorkspace({ pane, path }: Workspace) {
-  const result = await query('worktree', 'remove', '--workspace', pane.workspace_id, '--trust-repository');
+  const result = await query(removedTree, 'worktree', 'remove', '--workspace', pane.workspace_id, '--trust-repository');
   if (result.type !== 'worktree_removed' || result.path !== path || result.workspace_id !== pane.workspace_id ||
       result.forced !== false) throw Error('HERDR_TARGET');
 }
 
+const method = obj({ properties: obj({ method: obj({ const: id }, open) }, open) }, open);
+const apiSchema = compile(obj({ schemas: obj({ request: obj({ oneOf: arr(method) }, open) }, open) }, open));
+const requiredMethods = ['pane.current', 'pane.list', 'pane.split', 'pane.process_info', 'pane.send_input',
+  'pane.close', 'pane.report_agent', 'pane.report_metadata', 'pane.release_agent'];
+
+export function supportsPanes(schema: unknown): boolean {
+  if (!apiSchema.check(schema)) return false;
+  const methods = new Set(schema.schemas.request.oneOf.map(item => item.properties.method.const));
+  return requiredMethods.every(name => methods.has(name));
+}
+
 export async function currentWorkspace() {
   try {
-    if (process.platform !== 'linux' || !process.env.HERDR_PANE_ID ||
-        (await herdr('--version')).trim() !== 'herdr 0.9.5') throw Error();
-    const { pane: current } = await query('pane', 'current', '--current');
+    if (!supportedPlatform() || !process.env.HERDR_PANE_ID ||
+        !supportsPanes(JSON.parse(await herdr('api', 'schema', '--json')))) throw Error();
+    const { pane: current } = await query(paneResult, 'pane', 'current', '--current');
     if (current.pane_id !== process.env.HERDR_PANE_ID || !/^w\d+$/.test(current.workspace_id)) throw Error();
-    return current.workspace_id as string;
+    await foreground(current);
+    return current.workspace_id;
   } catch {
-    throw Object.assign(Error('Run inside a Legacy Herdr 0.9.5 pane on Linux.'), { code: 'HERDR_UNAVAILABLE' });
+    throw Object.assign(Error('Run inside a compatible Legacy Herdr pane on Linux or macOS (tested with 0.9.5 on Linux).'), { code: 'HERDR_UNAVAILABLE' });
   }
+}
+
+// A custom lifecycle label lets Herdr clear the row on shell return even if both processes die.
+function agentArgs(target: Pane, executionId: string) {
+  return [target.pane_id, '--source', `lite-${executionId}`, '--agent', 'pi-lite'];
+}
+
+export async function showAgent(target: Pane, executionId: string, name: string) {
+  const args = agentArgs(target, executionId);
+  await herdr('pane', 'report-agent', ...args, '--state', 'working');
+  const title = Array.from(name.trim()).slice(0, 80).join('');
+  await herdr('pane', 'report-metadata', ...args, '--display-agent', title, '--title', title, '--token', `task=${title}`);
+}
+
+export async function releaseAgent(target: Pane, executionId: string) {
+  await herdr('pane', 'release-agent', ...agentArgs(target, executionId));
 }
 
 export class LegacyPanes {
   readonly workspace: string;
+  readonly #parent: string;
   #active = new Set<Pane>();
   #pending = Promise.resolve();
 
-  constructor(workspace: string) {
-    if (!/^w\d+$/.test(workspace)) throw Error('HERDR_WORKSPACE');
+  constructor(workspace: string, parent = process.env.HERDR_PANE_ID) {
+    if (!/^w\d+$/.test(workspace) || !parent?.startsWith(`${workspace}:p`)) throw Error('HERDR_WORKSPACE');
     this.workspace = workspace;
+    this.#parent = parent;
   }
 
   #serialize<T>(operation: () => Promise<T>) {
@@ -127,27 +167,31 @@ export class LegacyPanes {
   }
 
   async #present(target: Pane) {
-    const { panes } = await query('pane', 'list', '--workspace', this.workspace);
-    return panes.some((p: Pane) => p.pane_id === target.pane_id && p.tab_id === target.tab_id &&
+    const { panes } = await query(paneList, 'pane', 'list', '--workspace', this.workspace);
+    return panes.some(p => p.pane_id === target.pane_id && p.tab_id === target.tab_id &&
       p.terminal_id === target.terminal_id && p.workspace_id === this.workspace);
   }
 
-  create(cwd: string) {
+  create(cwd: string, name: string) {
     return this.#serialize(async () => {
-      let sibling: Pane | undefined;
-      for (const candidate of this.#active) {
-        if (await this.#present(candidate)) {
-          sibling = candidate;
-          break;
-        }
-        this.#active.delete(candidate);
+      const { panes } = await query(paneList, 'pane', 'list', '--workspace', this.workspace);
+      const parent = panes.find(p => p.pane_id === this.#parent && p.workspace_id === this.workspace);
+      if (!parent) throw Error('HERDR_TARGET');
+      const siblings = [...this.#active].filter(candidate => panes.some(p => p.tab_id === parent.tab_id &&
+        p.pane_id === candidate.pane_id && p.terminal_id === candidate.terminal_id));
+      const sibling = siblings[0];
+      const direction = sibling && Math.floor(Math.log2(siblings.length)) % 2 === 0 ? 'down' : 'right';
+      const created = await query(paneResult, 'pane', 'split', '--pane', sibling?.pane_id ?? parent.pane_id,
+        '--direction', direction, '--cwd', cwd, '--no-focus', '--env', 'PI_HERDR_SUBAGENT=1');
+      const target = pane(created.pane, this.workspace);
+      if (target.tab_id !== parent.tab_id) throw Error('HERDR_TARGET');
+      if (sibling) {
+        // Split breadth-first instead of repeatedly shrinking the first pane.
+        this.#active.delete(sibling);
+        this.#active.add(sibling);
       }
-      const created = sibling
-        ? (await query('pane', 'split', '--pane', sibling.pane_id, '--direction', 'right', '--cwd', cwd, '--no-focus')).pane
-        : (await query('tab', 'create', '--workspace', this.workspace, '--label', 'Agents', '--cwd', cwd, '--no-focus')).root_pane;
-      const target = pane(created, this.workspace);
-      if (sibling && target.tab_id !== sibling.tab_id) throw Error('HERDR_TARGET');
       this.#active.add(target);
+      await herdr('pane', 'rename', target.pane_id, name).catch(() => {});
       return target;
     });
   }

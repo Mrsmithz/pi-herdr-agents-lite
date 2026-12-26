@@ -46,6 +46,9 @@ try {
     fetch: globalThis.fetch, createTool, history: config.history,
     communication: config.quota as ChildRuntime['communication'],
     async checkpoint(message) {
+      if (message.role === 'toolResult' && launch.tools.some(name => name === message.toolName)) {
+        process.stdout.write(`${message.toolName} · ${message.isError ? 'error' : 'done'}\n`);
+      }
       send({ kind: 'checkpoint', message });
       if (await receive() !== 'saved') throw Error('CHECKPOINT_FAILED');
     },
@@ -53,12 +56,13 @@ try {
   send('ready');
   if (await receive() !== 'start') throw Error('NOT_AUTHORIZED');
   socket.setTimeout(0);
-  console.log('Agent running');
+  if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
+  process.stdout.write(`${launch.name} · running\n${launch.model} · ${launch.thinking}\n`);
   const result = await start(stop.signal);
   socket.write(`${JSON.stringify(result)}\n`, () => socket.unref());
-  console.log(result.kind === 'report' ? 'Report sent' : 'Agent stopped');
+  process.stdout.write(`${result.kind === 'report' ? 'Report sent' : result.kind}\n`);
 } catch {
-  console.error('Agent could not finish');
+  process.stderr.write('Agent could not finish\n');
   process.exitCode = 1;
   socket.end();
 }

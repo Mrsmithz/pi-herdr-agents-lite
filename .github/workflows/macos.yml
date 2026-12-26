@@ -1,0 +1,46 @@
+name: macOS 27 packaged host
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/macos.yml'
+      - 'src/**'
+      - 'tests/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'tsconfig*.json'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - name: Prepare Apple Silicon tools and verified Legacy Herdr 0.9.5
+        run: |
+          sw_vers
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+          test "$(uname -m)" = arm64
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install fd ripgrep
+          mkdir "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/bin"
+          curl -fsSL -o herdr https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-macos-aarch64
+          echo 'fb77c2232a05a8035421382c894392f4174e4e38a18e48af3dd0290157c3a7e2  herdr' | shasum -a 256 -c -
+          chmod +x herdr
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check and pack
+        run: |
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm check
+          corepack pnpm test
+          npm pack
+          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --no-audit --no-fund --legacy-peer-deps ./pi-herdr-agents-lite-*.tgz
+      - name: Run the packaged extension against an isolated Herdr server
+        run: LITE_TEST_PACKAGE="$RUNNER_TEMP/consumer/node_modules/pi-herdr-agents-lite" corepack pnpm test:herdr

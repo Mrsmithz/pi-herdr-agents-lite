@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, createEventBus, createToolSearchExtension, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { ProcessTerminal, stripTerminalSequences, TuiMainScreen, type Component } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 import { codexKey } from '../codex.ts';
 import type { Host } from '../../src/api.ts';
@@ -22,7 +23,7 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
   const request = { name: 'SDK test', task: 'hold', model: 'fixture/alpha', thinking: 'medium', tools: [] };
   let ack: unknown;
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus,
-    extensionFactories: [pi => pi.registerTool({ name: 'fixture_delegate', label: 'Fixture', description: 'Test delegation',
+    extensionFactories: [createToolSearchExtension(), pi => pi.registerTool({ name: 'fixture_delegate', label: 'Fixture', description: 'Test delegation',
       parameters: Type.Object({}), async execute(_id, _params, _signal, _update, ctx) {
         const outcome = await ctx.executeTool('agent_launch', request);
         ack = outcome.result.details;
@@ -48,10 +49,33 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     return (await tool.execute('parent_call', params, undefined, undefined, ctx)).details;
   };
   try {
-    await session.bindExtensions({ onError: error => errors.push(error) });
+    const tui = new TuiMainScreen(new ProcessTerminal());
+    let renders = 0;
+    tui.requestRender = () => { renders++; };
+    let widget: (Component & { dispose?(): void }) | undefined;
+    const screen = () => widget?.render(80).map(line => stripTerminalSequences(line)).join('\n') ?? '';
+    const ui = session.extensionRunner.getUIContext();
+    await session.bindExtensions({ onError: error => errors.push(error), mode: 'tui', uiContext: {
+      ...ui,
+      setWidget(key, content, options) {
+        if (key !== 'pi-herdr-agents-lite') return;
+        widget?.dispose?.();
+        if (!content) { widget = undefined; return; }
+        assert.equal(options?.placement, 'aboveEditor');
+        assert.equal(typeof content, 'function');
+        if (typeof content === 'function') widget = content(tui, ui.theme);
+      },
+    } });
     const tools = session.getAllTools().filter(tool => tool.name.startsWith('agent_'));
     assert.equal(tools.length, 8);
     assert.ok(tools.every(tool => tool.exposure === 'deferred' && !session.getActiveToolNames().includes(tool.name)));
+    assert.ok(session.getActiveToolNames().includes('tool_search'));
+    const search = session.getToolDefinition('tool_search');
+    assert.ok(search);
+    const context = session.extensionRunner.createToolContext('search', undefined);
+    const found = await search.execute('search', { query: 'Herdr subagent', limit: 1 }, undefined, undefined, context);
+    assert.deepEqual(found.details, { loaded: ['agent_launch'] });
+    assert.ok(session.getActiveToolNames().includes('agent_launch'));
     const first = lookup();
     assert.deepEqual(first.list(), []);
     let requests = 0;
@@ -73,16 +97,22 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
       'executionId' in ack && typeof ack.executionId === 'string', JSON.stringify(ack));
     const { executionId } = ack;
     await until(() => first.result(executionId).state === 'running');
+    assert.match(screen(), /Subagents .*1 active.*\n.*SDK test .*alpha\|medium · running…/);
+    const previous = renders;
+    await until(() => renders > previous);
+    assert.equal(requests, 2);
     await session.reload();
     assert.throws(() => first.list(), { code: 'SESSION_MISMATCH' });
     const reloaded = lookup();
     assert.equal(reloaded.list()[0]?.executionId, executionId);
+    assert.match(screen(), /SDK test .*running…/);
     const stopping = await run('agent_interrupt', { executionId });
     assert.ok(stopping && typeof stopping === 'object' && 'state' in stopping && stopping.state === 'stopping');
     await until(() => requests > 2 && !session.isStreaming);
     const result = await run('agent_result', { executionId });
     assert.ok(result && typeof result === 'object' && 'outcome' in result && result.outcome === 'interrupted');
     assert.deepEqual(result, reloaded.result(executionId));
+    assert.equal(screen(), '');
     await session.reload();
     assert.deepEqual(await run('agent_list', {}), []);
     assert.equal(requests, 3);
@@ -93,6 +123,7 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     const answer = await run('agent_result', { executionId: codex.executionId });
     assert.ok(answer && typeof answer === 'object' && 'report' in answer && answer.report === 'done', JSON.stringify(answer));
     assert.equal(requests, 4);
+    assert.equal(screen(), '');
     assert.deepEqual(errors, []);
   } finally {
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
