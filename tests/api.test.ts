@@ -14,7 +14,7 @@ test('API checks version and capabilities without a provider or Herdr call', () 
   const api = createHost(options, { apiVersion: 1 });
   assert.equal(api.apiVersion, 1);
   assert.equal(api.capabilities().backend, 'legacy-herdr');
-  assert.deepEqual(api.capabilities().apis, ['openai-completions', 'openai-codex-responses']);
+  assert.deepEqual(api.capabilities().apis, ['openai-completions', 'openai-codex-responses', 'openai-responses']);
 });
 
 test('invalid input and stale session handles cannot reach the resolver', async () => {

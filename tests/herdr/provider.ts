@@ -41,6 +41,14 @@ globalThis.fetch = async (input, init) => {
     return codexResponse();
   }
   const body = await request.json();
+  if (request.url === 'https://api.copilot.invalid/responses') {
+    const updates = body.input.filter((item: { type: string }) => item.type === 'configuration_update');
+    if (state !== 'running' || child.pid !== process.pid || body.model !== 'gpt-6-luna' ||
+        request.headers.get('authorization') !== 'Bearer synthetic;proxy-ep=proxy.copilot.invalid;' ||
+        request.headers.get('x-initiator') !== 'user' || body.reasoning.effort !== 'medium' ||
+        updates.length !== 1 || updates[0].reasoning.effort !== 'low') return Response.error();
+    return codexResponse();
+  }
   const advertised = body.tools?.map((tool: { function: { name: string } }) => tool.function.name) ?? [];
   if (JSON.stringify([...tools, 'agent_notify', 'agent_ping']) !== JSON.stringify(advertised)) {
     trace('incorrect-tools');

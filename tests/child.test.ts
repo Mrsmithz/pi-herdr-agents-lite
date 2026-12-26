@@ -200,6 +200,61 @@ test('Codex checks the compressed SSE payload on retries and rejects effort chan
   assert.equal(requests.length, 2);
 });
 
+test('Responses pins standard effort, explicit off and non-reasoning requests', async () => {
+  for (const [thinking, reasoning, effort] of [['low', true, 'low'], ['off', true, 'none'], ['off', false, undefined]] as const) {
+    const { runtime, requests } = fixture();
+    runtime.model = { ...runtime.model, api: 'openai-responses', compat: {}, reasoning };
+    runtime.fetch = async (input, init) => {
+      requests.push(new Request(input, init));
+      return codexResponse();
+    };
+    assert.deepEqual(await runChild({ ...launch, thinking }, runtime), { kind: 'report', report: 'done' });
+    assert.equal(requests.length, 1);
+    const request = requests[0]!;
+    assert.equal(request.url, 'https://fixture.invalid/v1/responses');
+    assert.equal(request.redirect, 'error');
+    const body = await request.json();
+    assert.equal(body.model, 'alpha');
+    assert.equal(body.reasoning?.effort, effort);
+  }
+});
+
+test('Copilot Responses checks the actual effort on retries and rejects conflicting history', async () => {
+  const { runtime, requests } = fixture();
+  runtime.model = { ...runtime.model, provider: 'github-copilot', id: 'gpt-6-luna', api: 'openai-responses',
+    baseUrl: 'https://copilot.invalid', compat: { supportsMidConvoEffort: true } };
+  runtime.fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    if (requests.length === 1) return Response.json({}, { status: 429, headers: { 'retry-after-ms': '1' } });
+    return codexResponse();
+  };
+  const history: NonNullable<ChildRuntime['history']> = [];
+  runtime.checkpoint = async message => { history.push(message); };
+  const request = { ...launch, model: 'github-copilot/gpt-6-luna', thinking: 'low' };
+  await assert.rejects(runChild({ ...request, thinking: 'off' }, runtime), { code: 'UNSUPPORTED_THINKING' });
+  for (const samplingParams of [{ input: [] }, { model: 'other' }, { reasoning: { effort: 'low' } }]) {
+    const model: ChildRuntime['model'] = { ...runtime.model, samplingParams };
+    assert.deepEqual(await runChild(request, { ...runtime, model }), { kind: 'failed', code: 'REQUEST_POLICY' });
+  }
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await runChild(request, runtime), { kind: 'report', report: 'done' });
+  assert.equal(requests.length, 2);
+  for (const outgoing of requests) {
+    assert.equal(outgoing.url, 'https://copilot.invalid/responses');
+    assert.equal(outgoing.headers.get('x-initiator'), 'user');
+    const body = await outgoing.json();
+    assert.equal(body.model, 'gpt-6-luna');
+    assert.equal(body.reasoning.effort, 'medium');
+    assert.deepEqual(body.input.filter((item: { type: string }) => item.type === 'configuration_update'),
+      [{ type: 'configuration_update', reasoning: { effort: 'low' } }]);
+  }
+  const message = history[0];
+  assert.ok(message?.role === 'assistant');
+  message.providerThinkingLevel = 'high';
+  assert.deepEqual(await runChild(request, { ...runtime, history }), { kind: 'failed', code: 'REQUEST_POLICY' });
+  assert.equal(requests.length, 2);
+});
+
 test('rejects a redirect instead of forwarding credentials', async () => {
   const { runtime, requests } = fixture(307, 'unexpected');
   assert.deepEqual(await runChild(launch, runtime), { kind: 'failed', code: 'REQUEST_POLICY' });

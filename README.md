@@ -2,22 +2,24 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**0.2.0: Linux and experimental macOS.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. An offline Linux smoke test with a scripted provider and an attached Herdr client verified the child’s sidebar entry, the Pi widget and parent focus. On [macOS 27.0.1 (Apple Silicon)](https://github.com/Mrsmithz/pi-herdr-agents-lite/actions/runs/51968519349), 37 unit and 14 integration tests passed with scripted providers, including pane ownership, shell cancellation, worktree cleanup and the packed extension. A live macOS provider and attached macOS UI have not been verified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
+**0.3.0 adds OpenAI Responses support.** Offline tests on Linux exercised GitHub Copilot GPT-6-Luna with Pi’s built-in adapter, simulated OAuth and a scripted provider. Live Copilot access has not been tested.
+
+**Platform validation from 0.2.0: Linux and experimental macOS.** A live smoke test on Linux with Pi 1.11.0 and Legacy Herdr 0.9.5 used `openai-codex/gpt-6-luna` for both parent and child. The child read a random value from a file and returned it correctly. The parent acknowledged one delivery, and the child pane closed. An offline Linux smoke test with a scripted provider and an attached Herdr client verified the child’s sidebar entry, the Pi widget and parent focus. On [macOS 27.0.1 (Apple Silicon)](https://github.com/Mrsmithz/pi-herdr-agents-lite/actions/runs/51968519349), 37 unit and 14 integration tests passed with scripted providers, including pane ownership, shell cancellation, worktree cleanup and the packed extension. A live macOS provider and attached macOS UI have not been verified. See the [planning map](https://github.com/Mrsmithz/pi-herdr-agents-lite/issues/1).
 
 ## Install
 
 Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr (tested with 0.9.5 on Linux and macOS). Lite checks the CLI’s pane capabilities and validates live process information rather than requiring an exact Herdr version. Herdr Core is not supported. The child uses the launching Pi installation’s runtime packages. Finish active executions before upgrading, then start Pi from a trusted project inside a Legacy Herdr pane:
 
 ```sh
-pi install npm:pi-herdr-agents-lite@0.2.0
+pi install npm:pi-herdr-agents-lite@0.3.0
 pi
 ```
 
-For a single session, use `pi -e npm:pi-herdr-agents-lite@0.2.0`.
+For a single session, use `pi -e npm:pi-herdr-agents-lite@0.3.0`.
 
 Load only one copy. Ask Pi to search for `Herdr subagent` without launching one. Lite activates Pi’s built-in `tool_search` when available and leaves the eight agent tools deferred. `-ne` disables the built-in; explicit tool exclusions still apply. SDK hosts can add Pi’s `createToolSearchExtension()`.
 
-Use a trusted server, shell and Pi model registry. Real launches use the configured provider and can incur charges. The extension supports `openai-completions` with standard OpenAI reasoning fields and `openai-codex-responses` over SSE. It rejects unsupported or remapped effort levels. It checks the model and effort at dispatch and on serialized requests, including retries. These checks do not attest to what runs on the provider's servers.
+Use a trusted server, shell and Pi model registry. Real launches use the configured provider and can incur charges. The extension supports `openai-completions` with standard OpenAI reasoning fields and `openai-codex-responses` over SSE. It also supports `openai-responses`, including GitHub Copilot GPT models. For example, use `github-copilot/gpt-6-luna` with `low`. Pi omits the effort for `off` on Copilot Responses reasoning models, so Lite rejects that setting rather than relying on a provider default. It rejects unsupported or remapped effort levels. It checks the model and effort at dispatch and on serialized requests, including retries. These checks do not attest to what runs on the provider's servers.
 
 ## Delegate a task
 
