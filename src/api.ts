@@ -148,7 +148,7 @@ export type Host = ReturnType<typeof createHost>;
 
 export function connectDelivery(host: Host, sessionId: string,
   send: (event: ExecutionEvent, body: unknown, acknowledge: () => void) => void,
-  warn: (code: string) => void) {
+  warn: (code: string) => void, onInitial?: (active: ReturnType<Host['list']>) => void) {
   const seen = new Set<string>();
   function deliver(event: ExecutionEvent) {
     if (event.type !== 'execution.notification' && event.type !== 'execution.finished' && event.state !== 'uncertain') return;
@@ -165,7 +165,9 @@ export function connectDelivery(host: Host, sessionId: string,
       warn('DELIVERY_FAILED');
     }
   }
-  for (const item of host.list({ includeFinished: true })) {
+  const initial = host.list({ includeFinished: true });
+  onInitial?.(initial.filter(item => item.state !== 'finished'));
+  for (const item of initial) {
     try {
       const saved = files(item.executionId).load(sessionId);
       for (let i = 0; i < saved.events.length; i++) deliver(eventAt(saved, i));
