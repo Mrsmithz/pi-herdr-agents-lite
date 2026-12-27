@@ -245,12 +245,17 @@ export class LegacyPanes {
     return shell;
   }
 
-  close(target: Pane, shell: Identity) {
-    return this.#serialize(async () => {
-      if (!this.#active.delete(target) || !await this.#present(target)) return;
+  async close(target: Pane, shell: Identity) {
+    if (!await this.#serialize(async () => this.#active.delete(target))) return;
+    // Prompt hooks can own the foreground briefly after the child exits. Don't block other splits.
+    for (const wait of [0, 50, 100, 200, 400, 800, 1000]) {
+      if (wait) await delay(wait);
+      if (!await this.#present(target)) return;
       const info = await foreground(target);
-      if (info.shell_pid !== shell.pid || !idle(info) || observe(shell) !== 'alive') return;
+      if (info.shell_pid !== shell.pid || observe(shell) !== 'alive') return;
+      if (!idle(info)) continue;
       await herdr('pane', 'close', target.pane_id);
-    });
+      return;
+    }
   }
 }

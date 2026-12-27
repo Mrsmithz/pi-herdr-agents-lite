@@ -1,6 +1,6 @@
 {
   "name": "pi-herdr-agents-lite",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Run and supervise standalone Pi agents in Legacy Herdr panes.",
   "keywords": ["pi-package", "herdr"],
   "repository": {
