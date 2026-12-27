@@ -2,8 +2,8 @@ import { zstdDecompressSync } from 'node:zlib';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Model, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 
-export const supportedApis = ['openai-completions', 'openai-codex-responses'] as const;
-export type ChildModel = Model<'openai-completions'> | Model<'openai-codex-responses'>;
+export const supportedApis = ['openai-completions', 'openai-codex-responses', 'openai-responses'] as const;
+export type ChildModel = Model<'openai-completions'> | Model<'openai-codex-responses'> | Model<'openai-responses'>;
 
 export function supportedModel(model: Model<string>): model is ChildModel {
   return supportedApis.some(api => model.api === api);
@@ -33,6 +33,7 @@ function requestEndpoint({ api, baseUrl }: ChildModel): string {
   }
   const base = baseUrl.replace(/\/+$/, '');
   const path = api === 'openai-completions' ? '/chat/completions'
+    : api === 'openai-responses' ? '/responses'
     : base.endsWith('/codex/responses') ? '' : base.endsWith('/codex') ? '/responses' : '/codex/responses';
   const endpoint = URL.parse(base + path);
   if (!endpoint) throw new TransportError('INVALID_ENDPOINT');
@@ -49,7 +50,9 @@ function wireEffort(model: ChildModel, thinking: ModelThinkingLevel): string | u
   }
   const mapped = model.thinkingLevelMap?.[thinking];
   if (thinking === 'off') {
-    if (model.api === 'openai-codex-responses' && mapped === undefined) return 'none';
+    // Pi omits reasoning entirely for Copilot Responses when off, so it cannot be pinned.
+    if (model.api === 'openai-responses' && model.provider === 'github-copilot') throw new TransportError('UNSUPPORTED_THINKING');
+    if (model.api !== 'openai-completions' && mapped === undefined) return 'none';
     if (mapped !== 'none') throw new TransportError('UNSUPPORTED_THINKING');
     return mapped;
   }
@@ -71,12 +74,16 @@ function matchesPayload(init: RequestInit, model: ChildModel, effort: string | u
       'chat_template_kwargs', 'chat_template_args', 'provider', 'providerOptions',
     ];
     if (alternativeControls.some(key => Object.hasOwn(payload, key))) return false;
-    if (model.api === 'openai-codex-responses') {
+    if (model.api !== 'openai-completions') {
       if ('reasoning_effort' in payload || !('input' in payload) || !Array.isArray(payload.input)) return false;
-      if (payload.input.some(item => item.type === 'configuration_update' && item.reasoning?.effort !== effort)) return false;
+      const updates = payload.input.filter(item => item.type === 'configuration_update');
+      if (updates.length && (!model.compat?.supportsMidConvoEffort || !effort || effort === 'none' ||
+          updates.some(item => item.reasoning?.effort !== effort))) return false;
       if (!('reasoning' in payload)) return effort === undefined;
+      // Pi Responses uses a fixed envelope effort when updates carry the actual level.
+      const expected = model.api === 'openai-responses' && updates.length ? 'medium' : effort;
       const reasoning = payload.reasoning;
-      return !!reasoning && typeof reasoning === 'object' && 'effort' in reasoning && reasoning.effort === effort;
+      return !!reasoning && typeof reasoning === 'object' && 'effort' in reasoning && reasoning.effort === expected;
     }
     if ('reasoning' in payload) return false;
     return 'reasoning_effort' in payload ? payload.reasoning_effort === effort : effort === undefined;
@@ -135,6 +142,10 @@ export function pinTransport(options: {
       if (model.api === 'openai-codex-responses') {
         const adapter = await import('@earendil-works/pi-ai/api/openai-codex-responses');
         return adapter.streamSimple(model, context, { ...settings, transport: 'sse' });
+      }
+      if (model.api === 'openai-responses') {
+        const adapter = await import('@earendil-works/pi-ai/api/openai-responses');
+        return adapter.streamSimple(model, context, settings);
       }
       const adapter = await import('@earendil-works/pi-ai/api/openai-completions');
       return adapter.streamSimple(model, context, settings);

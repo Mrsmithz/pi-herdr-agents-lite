@@ -3,6 +3,7 @@ import { eventAt, executionIds, files, interruptPane, listeners, recordsFor, rec
   type Execution, type ExecutionEvent, type RecordData, type Stop } from './execution.ts';
 import { LaunchError, parseLaunch, parseResume, type LaunchRequest } from './launch.ts';
 import { supportedPlatform } from './identity.ts';
+import { HerdrUnavailable } from './legacy.ts';
 import { supportedApis } from './transport.ts';
 import type { PaneRuntime } from './supervisor.ts';
 import { listWorktrees, removeWorktree, type RepositoryAccess } from './worktrees.ts';
@@ -19,7 +20,7 @@ export type Requirements = { apiVersion: number; requires?: readonly string[] };
 const features = ['modelPinning', 'thinkingEnforcement', 'worktrees', 'resume', 'notifications'] as const;
 
 export function errorDetails(error: unknown) {
-  if (error instanceof LaunchError) return { code: error.code, message: error.message };
+  if (error instanceof LaunchError || error instanceof HerdrUnavailable) return { code: error.code, message: error.message };
   const value = error instanceof Error && 'code' in error ? error.code : error instanceof Error ? error.message : '';
   const code = typeof value === 'string' && /^[A-Z]+(?:_[A-Z]+)+$/.test(value) ? value : 'EXECUTION_FAILED';
   const words = code.toLowerCase().replaceAll('_', ' ');

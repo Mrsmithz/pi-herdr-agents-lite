@@ -18,6 +18,10 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     codex: { baseUrl: model.baseUrl, apiKey: codexKey, api: 'openai-codex-responses',
       models: [{ id: 'beta', name: 'Beta', reasoning: true }] },
   } }));
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ 'github-copilot': {
+    type: 'oauth', access: 'synthetic;proxy-ep=proxy.copilot.invalid;', refresh: 'fixture',
+    expires: Date.now() + 3600000, availableModelIds: ['gpt-6-luna'],
+  } }), { mode: 0o600 });
   const eventBus = createEventBus();
   const settingsManager = SettingsManager.inMemory({}, { projectTrusted: true });
   const request = { name: 'SDK test', task: 'hold', model: 'fixture/alpha', thinking: 'medium', tools: [] };
@@ -91,6 +95,11 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     await assert.rejects(first.launch({ ...request, model: 'fixture/unavailable', thinking: 'medium' }), { code: 'MODEL_UNAVAILABLE' });
     const rejected = await run('agent_launch', { ...request, model: 'fixture/unavailable' });
     assert.deepEqual(rejected, { error: { code: 'MODEL_UNAVAILABLE', message: 'Model unavailable.' } });
+    delete process.env.HERDR_PANE_ID;
+    const missingPane = await run('agent_launch', request);
+    assert.deepEqual(missingPane, { error: { code: 'HERDR_UNAVAILABLE',
+      message: 'HERDR_PANE_ID is missing. Start Pi inside a Legacy Herdr pane, not a regular terminal or Herdr Core.' } });
+    process.env.HERDR_PANE_ID = paneId;
     await session.prompt('Delegate the fixture.');
     assert.equal(requests, 2);
     assert.ok(ack && typeof ack === 'object' && 'state' in ack && ack.state === 'starting' &&
@@ -123,6 +132,12 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     const answer = await run('agent_result', { executionId: codex.executionId });
     assert.ok(answer && typeof answer === 'object' && 'report' in answer && answer.report === 'done', JSON.stringify(answer));
     assert.equal(requests, 4);
+    assert.ok(host.capabilities().apis.includes('openai-responses'));
+    const copilot = await host.launch({ ...request, task: 'Read only', model: 'github-copilot/gpt-6-luna', thinking: 'low' });
+    await until(() => host.result(copilot.executionId).state === 'finished' && !session.isStreaming);
+    const copilotResult = host.result(copilot.executionId);
+    assert.ok('report' in copilotResult && copilotResult.report === 'done', JSON.stringify(copilotResult));
+    assert.equal(requests, 5);
     assert.equal(screen(), '');
     assert.deepEqual(errors, []);
   } finally {

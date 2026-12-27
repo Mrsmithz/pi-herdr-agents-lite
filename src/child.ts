@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { runAgentLoop, type AgentContext, type AgentMessage } from '@earendil-works/pi-agent-core';
+import { runAgentLoop, type AgentContext, type AgentEvent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Message } from '@earendil-works/pi-ai';
 import { communications, type Quota } from './communication.ts';
 import { parseLaunch, type LaunchRequest } from './launch.ts';
@@ -16,6 +16,7 @@ export interface ChildRuntime {
   fetch: typeof globalThis.fetch;
   history?: Message[];
   communication?: Quota;
+  observe?(event: AgentEvent): void;
   checkpoint?(message: Message): Promise<void>;
   createTool(name: ToolName, cwd: string): ChildTools[number] | undefined;
 }
@@ -92,6 +93,7 @@ async function execute(launch: LaunchRequest, tools: ChildTools, pinned: ReturnT
       return undefined;
     },
   }, async event => {
+    runtime.observe?.(event);
     if (event.type !== 'message_end' || !runtime.checkpoint) return;
     const message = event.message;
     if (message.role === 'toolResult' || (message.role === 'assistant' &&
