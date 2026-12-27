@@ -33,6 +33,15 @@ const messages = {
 
 export type LaunchErrorCode = keyof typeof messages;
 
+export class ToolDenied extends Error {
+  readonly code = "TOOL_DENIED";
+
+  constructor(denied: LaunchRequest["tools"], resuming: boolean) {
+    const hint = resuming ? "Resume requires the original tool permissions." : "Request only active parent tools.";
+    super(`Parent session does not allow: ${denied.join(", ")}. No child started. ${hint}`);
+  }
+}
+
 export class LaunchError extends Error {
   readonly code: LaunchErrorCode;
 

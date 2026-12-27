@@ -8,7 +8,7 @@ import { communicationNames } from './communication.ts';
 import { executionIds, files, live, recordsFor, recoverPane, refuse, type Execution, type RecordData, type Result, type State } from './execution.ts';
 import { checkout, digest, newHistory, reopenHistory } from './history.ts';
 import { identify, observe, supportedPlatform, type Identity } from './identity.ts';
-import { parseLaunch, parseResume, type LaunchRequest } from './launch.ts';
+import { parseLaunch, parseResume, ToolDenied, type LaunchRequest } from './launch.ts';
 import { LegacyPanes, owns, releaseAgent, showAgent, type Pane } from './legacy.ts';
 import { paneTools } from './pane-tools.ts';
 import { reserveShell, shellReleased } from './shell-lease.ts';
@@ -86,7 +86,10 @@ function checkTranscript(history: Message[], launch: LaunchRequest) {
 
 async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: AbortSignal, prior?: RecordData): Promise<Result> {
   const { sessionId, panes, apiKey, allowedTools, onStarted } = runtime;
-  if (allowedTools && launch.tools.some(tool => !allowedTools.includes(tool))) refuse('TOOL_DENIED');
+  if (allowedTools) {
+    const denied = launch.tools.filter(tool => !allowedTools.includes(tool));
+    if (denied.length) throw new ToolDenied(denied, prior !== undefined);
+  }
   if (!sessionId.trim() || !supportedPlatform()) throw Error('INVALID_HOST');
   const source = directory(runtime.cwd, launch.cwd);
   const { worktree } = launch;

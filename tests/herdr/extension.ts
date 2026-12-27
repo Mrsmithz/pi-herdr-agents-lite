@@ -6,6 +6,7 @@ import { ProcessTerminal, stripTerminalSequences, TuiMainScreen, type Component 
 import { Type } from 'typebox';
 import { codexKey } from '../codex.ts';
 import type { Host } from '../../src/api.ts';
+import type { LaunchRequest } from '../../src/launch.ts';
 import type { PaneRuntime } from '../../src/supervisor.ts';
 
 export async function checkExtension(runtime: PaneRuntime, paneId: string, until: (test: () => boolean) => Promise<void>) {
@@ -24,7 +25,7 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
   } }), { mode: 0o600 });
   const eventBus = createEventBus();
   const settingsManager = SettingsManager.inMemory({}, { projectTrusted: true });
-  const request = { name: 'SDK test', task: 'hold', model: 'fixture/alpha', thinking: 'medium', tools: [] };
+  const request = { name: 'SDK test', task: 'hold', model: 'fixture/alpha', thinking: 'medium', tools: ['bash', 'read'] } satisfies LaunchRequest;
   let ack: unknown;
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus,
     extensionFactories: [createToolSearchExtension(), pi => pi.registerTool({ name: 'fixture_delegate', label: 'Fixture', description: 'Test delegation',
@@ -82,6 +83,10 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     assert.ok(session.getActiveToolNames().includes('agent_launch'));
     const first = lookup();
     assert.deepEqual(first.list(), []);
+    const denied = await run('agent_launch', { ...request, tools: [...request.tools, 'grep', 'find'] });
+    assert.deepEqual(denied, { error: { code: 'TOOL_DENIED',
+      message: 'Parent session does not allow: grep, find. No child started. Request only active parent tools.' } });
+    assert.deepEqual(first.list({ includeFinished: true }), []);
     let requests = 0;
     globalThis.fetch = async (input, init) => {
       const outgoing = new Request(input, init);
@@ -133,7 +138,7 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     assert.ok(answer && typeof answer === 'object' && 'report' in answer && answer.report === 'done', JSON.stringify(answer));
     assert.equal(requests, 4);
     assert.ok(host.capabilities().apis.includes('openai-responses'));
-    const copilot = await host.launch({ ...request, task: 'Read only', model: 'github-copilot/gpt-6-luna', thinking: 'low' });
+    const copilot = await host.launch({ ...request, task: 'Read only', model: 'github-copilot/gpt-6-luna', thinking: 'low', tools: [] });
     await until(() => host.result(copilot.executionId).state === 'finished' && !session.isStreaming);
     const copilotResult = host.result(copilot.executionId);
     assert.ok('report' in copilotResult && copilotResult.report === 'done', JSON.stringify(copilotResult));

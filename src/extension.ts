@@ -15,8 +15,12 @@ const strict = { additionalProperties: false };
 const id = Type.Object({ executionId: text }, strict);
 const empty = Type.Object({}, strict);
 const launch = Type.Object({
-  name: text, task: text, model: text, thinking: Type.Union(thinkingLevels.map(level => Type.Literal(level))),
-  tools: Type.Array(Type.Union(codingTools.map(tool => Type.Literal(tool)))),
+  name: text, task: text,
+  model: Type.String({ minLength: 1, description: 'Exact provider/model-id, not a bare model name.' }),
+  thinking: Type.Union(thinkingLevels.map(level => Type.Literal(level))),
+  tools: Type.Array(Type.Union(codingTools.map(tool => Type.Literal(tool))), {
+    description: 'Request only coding tools active in this parent session. Do not assume grep, find or ls are enabled. Use [] for reasoning only.',
+  }),
   cwd: Type.Optional(text), instructions: Type.Optional(text),
   worktree: Type.Optional(Type.Object({ branch: text, base: Type.Optional(text) }, strict)),
 }, strict);
