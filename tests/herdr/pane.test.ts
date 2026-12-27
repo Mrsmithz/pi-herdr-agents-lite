@@ -83,6 +83,24 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
     assert.equal(existsSync(data), false);
     assert.equal(traces(), '');
   });
+  await t.test('cleanup waits for a prompt command but leaves a persistently busy pane alone', async () => {
+    for (const seconds of [0.6, 30]) {
+      const target = await runtime.panes.create(cwd, 'Prompt');
+      const present = () => list().some(p => p.terminal_id === target.terminal_id);
+      const info = () => herdr('pane', 'process-info', '--pane', target.pane_id).process_info;
+      const shell = identify(info().shell_pid);
+      execFileSync('herdr', ['pane', 'run', target.pane_id, `sleep ${seconds}`], { timeout: 5000 });
+      await until(() => info().foreground_processes.some((p: { pid: number }) => p.pid !== shell.pid));
+      await runtime.panes.close(target, shell);
+      if (seconds === 30) {
+        assert.ok(present());
+        execFileSync('herdr', ['pane', 'send-keys', target.pane_id, 'ctrl+c'], { timeout: 5000 });
+        await until(() => info().foreground_processes[0]?.pid === shell.pid);
+        herdr('pane', 'close', target.pane_id);
+      }
+      assert.equal(present(), false);
+    }
+  });
   const control = new AbortController();
   const held = runPane({ ...launch, name: 'Research', task: 'hold' }, runtime, control.signal);
   const delayed = runPane(launch, runtime);
