@@ -40,6 +40,8 @@ export type RecordData = Execution & Pick<LaunchRequest, 'name' | 'model' | 'thi
   quota: Quota;
   blocked?: boolean;
   failure?: string;
+  stage?: 'pane creation' | 'dispatch' | 'receipt' | 'ownership' | 'readiness' | 'execution' | 'exit' | 'shell release';
+  cleanupPending?: boolean;
   observedModel?: string;
   usage?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   stop?: Stop;
@@ -157,6 +159,7 @@ export function files(executionId: string) {
         final = { ...base, outcome: data.blocked ? 'blocked' : 'completed', report: saved.report };
       } else final = { ...base, outcome: 'failed' };
       save(result, final);
+      data.cleanupPending = !!(data.pane && data.shell && !data.worktreeId && final.outcome !== 'failed');
       data.resultHash = digest(JSON.stringify(final));
       data.state = 'finished';
       data.finishedAt = Date.now();

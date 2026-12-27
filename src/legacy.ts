@@ -245,17 +245,31 @@ export class LegacyPanes {
     return shell;
   }
 
+  async retained(target: Pane, shell: Identity) {
+    if (target.workspace_id !== this.workspace || target.pane_id === this.#parent || !await this.#present(target)) return 'absent';
+    const info = await foreground(target);
+    if (info.shell_pid !== shell.pid || observe(shell) !== 'alive') return 'changed';
+    return idle(info) ? 'idle' : 'busy';
+  }
+
+  async reclaim(target: Pane, shell: Identity, check: () => void) {
+    if (await this.retained(target, shell) !== 'idle') throw Error('UNSAFE_PANE');
+    check();
+    await herdr('pane', 'close', target.pane_id);
+  }
+
   async close(target: Pane, shell: Identity) {
-    if (!await this.#serialize(async () => this.#active.delete(target))) return;
+    if (!await this.#serialize(async () => this.#active.delete(target))) return false;
     // Prompt hooks can own the foreground briefly after the child exits. Don't block other splits.
     for (const wait of [0, 50, 100, 200, 400, 800, 1000]) {
       if (wait) await delay(wait);
-      if (!await this.#present(target)) return;
-      const info = await foreground(target);
-      if (info.shell_pid !== shell.pid || observe(shell) !== 'alive') return;
-      if (!idle(info)) continue;
+      const status = await this.retained(target, shell);
+      if (status === 'absent') return true;
+      if (status === 'changed') return false;
+      if (status === 'busy') continue;
       await herdr('pane', 'close', target.pane_id);
-      return;
+      return true;
     }
+    return false;
   }
 }

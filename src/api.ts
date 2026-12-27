@@ -4,7 +4,9 @@ import { eventAt, executionIds, files, interruptPane, listeners, recordsFor, rec
 import { LaunchError, parseLaunch, parseResume, ToolDenied, type LaunchRequest } from './launch.ts';
 import { supportedPlatform } from './identity.ts';
 import { HerdrUnavailable } from './legacy.ts';
-import { supportedApis } from './transport.ts';
+import { supportedApis, inspectModel } from './transport.ts';
+import { diagnostic, health } from './diagnostics.ts';
+import type { Model } from '@earendil-works/pi-ai';
 import type { PaneRuntime } from './supervisor.ts';
 import { listWorktrees, removeWorktree, type RepositoryAccess } from './worktrees.ts';
 
@@ -15,6 +17,8 @@ export type HostOptions = RepositoryAccess & {
   resolve(model: string): Promise<Pick<PaneRuntime, 'panes' | 'model' | 'apiKey' | 'allowedTools'>>;
   authorizeRemoval?: Parameters<typeof removeWorktree>[1]['authorizeRemoval'];
   isCurrent?(): boolean;
+  findModel?(selector: string): Model<string> | undefined;
+  activeTools?(): string[];
 };
 export type Requirements = { apiVersion: number; requires?: readonly string[] };
 const features = ['modelPinning', 'thinkingEnforcement', 'worktrees', 'resume', 'notifications'] as const;
@@ -37,12 +41,12 @@ function metadata(record: RecordData) {
 function page(record: RecordData, offset: number, limit: number) {
   const current = recoverPane(record.executionId, record);
   const base = metadata(record);
-  if (current.state === 'uncertain') return { ...base, state: current.state, error: errorDetails(Error('EXECUTION_UNCERTAIN')) };
+  if (current.state === 'uncertain') return { ...base, state: current.state, error: { code: 'EXECUTION_UNCERTAIN', ...diagnostic(record) } };
   if (current.state !== 'finished') return { ...base, state: current.state };
   const { startedAt, finishedAt, observedModel, usage, failure } = files(record.executionId).load(record.sessionId);
   const result = { ...base, state: current.state, observedModel, usage,
     durationMs: finishedAt && startedAt ? Math.max(0, finishedAt - startedAt) : undefined };
-  if (current.outcome === 'failed') return { ...result, outcome: current.outcome, error: errorDetails(Error(failure ?? 'EXECUTION_FAILED')) };
+  if (current.outcome === 'failed') return { ...result, outcome: current.outcome, error: { ...errorDetails(Error(failure ?? 'EXECUTION_FAILED')), ...diagnostic(record) } };
   if (!('report' in current)) return { ...result, outcome: current.outcome };
   const { report } = current;
   const end = Math.min(report.length, offset + limit);
@@ -88,6 +92,18 @@ export function createHost(options: HostOptions, requirements: Requirements = { 
     apiVersion: 1 as const,
     capabilities: () => ({ apiVersion: 1 as const, backend: 'legacy-herdr', platform: process.platform,
       features: [...supported], apis: [...supportedApis] }),
+    inspectModel(selector: string) {
+      current();
+      const model = options.findModel?.(selector);
+      if (!model || `${model.provider}/${model.id}` !== selector) return { error: 'MODEL_UNAVAILABLE', thinking: [] };
+      return inspectModel(model);
+    },
+    async health() {
+      current();
+      const result = await health(cwd, options.activeTools?.() ?? []);
+      current();
+      return result;
+    },
     async launch(request: Launch) { return start(parseLaunch(request)); },
     async resume(request: { executionId: string; message?: string }) {
       const { executionId, message } = parseResume(request);

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { checkExtension } from './extension.ts';
 import { connectDelivery, createHost, type ExecutionEvent } from '../../src/api.ts';
 import { currentWorkspace, LegacyPanes, type Pane } from '../../src/legacy.ts';
+import { retainedPanes } from '../../src/diagnostics.ts';
 import { identify, observe } from '../../src/identity.ts';
 import { interruptPane, listWorktrees, recoverPane, removeWorktree, resumePane, runPane, type PaneRuntime } from '../../src/supervisor.ts';
 
@@ -77,6 +78,8 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
       const path = join(bin, binary);
       writeFileSync(path, '', { mode: 0o600 });
       await assert.rejects(runPane({ ...launch, tools: [tool] }, runtime), { code: 'TOOL_UNAVAILABLE' });
+      const host = createHost({ cwd, sessionId: 'health', activeTools: () => [tool], resolve: async () => assert.fail() });
+      assert.match((await host.health()).missing.join(','), new RegExp(binary));
       unlinkSync(path);
     }
     assert.equal(list().length, 1);
@@ -523,11 +526,38 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
     await checkExtension(runtime, parent.pane_id, until);
     await until(() => list().length === initialCount);
   });
+  await t.test('only the owning session can reclaim an idle leftover after a close failure', async t => {
+    const sessionId = 'cleanup';
+    const panes = new LegacyPanes(parent.workspace_id, parent.pane_id);
+    t.mock.method(panes, 'close', async () => { throw Error('offline'); });
+    const { executionId } = await runPane({ ...launch, task: 'finish now' }, { ...runtime, sessionId, panes });
+    const target = JSON.parse(read(join(data, 'executions', `${executionId}.json`))).pane;
+    process.env.HERDR_PANE_ID = parent.pane_id;
+    try {
+      const check = () => {};
+      const health = await createHost({ cwd, sessionId, resolve: async () => assert.fail() }).health();
+      assert.equal(health.workspace, parent.workspace_id);
+      await assert.rejects(retainedPanes('other', check, executionId), /SESSION_MISMATCH/);
+      execFileSync('herdr', ['pane', 'run', target.pane_id, 'sleep 30']);
+      const info = () => herdr('pane', 'process-info', '--pane', target.pane_id).process_info;
+      await until(() => info().foreground_processes[0]?.pid !== info().shell_pid);
+      await assert.rejects(retainedPanes(sessionId, check, executionId), /UNSAFE_PANE/);
+      execFileSync('herdr', ['pane', 'send-keys', target.pane_id, 'ctrl+c']);
+      await until(() => info().foreground_processes[0]?.pid === info().shell_pid);
+      assert.match((await retainedPanes(sessionId, check)).join(), /idle/);
+      assert.match((await retainedPanes(sessionId, check, executionId)).join(), /closed/);
+      assert.deepEqual(await retainedPanes(sessionId, check), []);
+      assert.ok(!list().some(p => p.pane_id === target.pane_id));
+    } finally { delete process.env.HERDR_PANE_ID; }
+  });
   const before = traces();
   const retained = list().length;
   writeFileSync(join(root, 'wrong-pane'), '');
   const unknown = await runPane(launch, runtime);
   assert.equal(unknown.state, 'uncertain');
+  const uncertain = createHost({ cwd, sessionId: runtime.sessionId, resolve: async () => runtime }).result(unknown.executionId);
+  assert.ok('error' in uncertain && uncertain.error.stage === 'receipt');
+  assert.match(uncertain.error.message, /never blindly relaunch/);
   assert.deepEqual(recoverPane(unknown.executionId, runtime), unknown);
   await assert.rejects(runPane({ ...launch, tools: ['write'] }, runtime), { code: 'CHECKOUT_UNCERTAIN' });
   await assert.rejects(resumePane({ executionId: unknown.executionId }, runtime), { code: 'NOT_FINISHED' });

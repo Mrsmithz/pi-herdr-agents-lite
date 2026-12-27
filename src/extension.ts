@@ -3,7 +3,8 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { arr, compile, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { Type, type Static, type TSchema } from 'typebox';
 import { connectDelivery, createHost, errorDetails, type Host, type Requirements } from './api.ts';
-import { refuse } from './execution.ts';
+import { refuse, validId } from './execution.ts';
+import { retainedPanes } from './diagnostics.ts';
 import { codingTools, thinkingLevels } from './launch.ts';
 import { supportedModel } from './transport.ts';
 import { currentWorkspace, LegacyPanes } from './legacy.ts';
@@ -68,11 +69,15 @@ function sessionHost(pi: ExtensionAPI, ctx: ExtensionContext, connected: () => b
   const sessionId = ctx.sessionManager.getSessionId();
   let panes: LegacyPanes | undefined;
   const isCurrent = () => connected() && sessionId === ctx.sessionManager.getSessionId() && ctx.isProjectTrusted();
+  const findModel = (selector: string) => {
+    const cut = selector.indexOf('/');
+    return ctx.modelRegistry.find(selector.slice(0, cut), selector.slice(cut + 1));
+  };
   const options = {
+    findModel, activeTools: () => pi.getActiveTools(),
     sessionId, cwd: ctx.cwd, isCurrent, trustedRepository: ctx.isProjectTrusted() ? realpathSync(ctx.cwd) : undefined,
     async resolve(selector: string) {
-      const cut = selector.indexOf('/');
-      const model = ctx.modelRegistry.find(selector.slice(0, cut), selector.slice(cut + 1));
+      const model = findModel(selector);
       if (!model || `${model.provider}/${model.id}` !== selector) refuse('MODEL_UNAVAILABLE');
       if (!supportedModel(model)) refuse('UNSUPPORTED_MODEL_API');
       const workspace = await currentWorkspace();
@@ -101,6 +106,24 @@ export default function extension(pi: ExtensionAPI) {
   let host: Host | undefined;
   let detach: (() => void) | undefined;
   const pending = new Map<string, () => void>();
+  pi.registerCommand('lite-panes', {
+    description: 'List leftover child panes or close one verified idle pane: /lite-panes close <executionId>',
+    async handler(args, ctx) {
+      const sessionId = ctx.sessionManager.getSessionId();
+      const session = host;
+      const current = () => {
+        if (!session || session !== host || !ctx.isProjectTrusted() || sessionId !== ctx.sessionManager.getSessionId()) refuse('SESSION_MISMATCH');
+      };
+      const id = args.trim().match(/^close (\S+)$/)?.[1];
+      if (args.trim() && (!id || !validId(id))) return ctx.ui.notify('Usage: /lite-panes [close <executionId>]', 'warning');
+      try {
+        current();
+        const rows = await retainedPanes(sessionId, current, id);
+        current();
+        ctx.ui.notify(rows.join('\n') || 'No retained ordinary panes in this workspace.', 'info');
+      } catch (error) { ctx.ui.notify(errorDetails(error).message, 'warning'); }
+    },
+  });
   pi.on('message_end', ({ message }) => {
     if (message.role !== 'custom' || message.customType !== 'pi-herdr-agents-lite') return;
     const key = JSON.stringify(message.details);

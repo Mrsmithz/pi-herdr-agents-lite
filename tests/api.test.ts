@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { getModels } from '@earendil-works/pi-ai/compat';
 import { createHost, errorDetails } from '../src/api.ts';
 import { communications } from '../src/communication.ts';
 
@@ -15,6 +16,22 @@ test('API checks version and capabilities without a provider or Herdr call', () 
   assert.equal(api.apiVersion, 1);
   assert.equal(api.capabilities().backend, 'legacy-herdr');
   assert.deepEqual(api.capabilities().apis, ['openai-completions', 'openai-codex-responses', 'openai-responses', 'anthropic-messages']);
+});
+
+test('Pi catalog changes cannot silently alter the pinnable efforts of supported providers', () => {
+  const models = (['github-copilot', 'openai-codex', 'openai'] as const).flatMap(provider => getModels(provider));
+  const host = createHost({ ...options, findModel: id => models.find(m => `${m.provider}/${m.id}` === id) });
+  for (const [id, api, levels] of [
+    ['github-copilot/gemini-4-carbon', 'openai-completions', 'low medium high'],
+    ['github-copilot/claude-haiku-5.5', 'anthropic-messages', 'off low medium high xhigh max'],
+    ['github-copilot/gpt-6-luna', 'openai-responses', 'low medium high xhigh max'],
+    ['openai-codex/gpt-6-luna', 'openai-codex-responses', 'off low medium high xhigh max'],
+    ['openai/gpt-4o', 'openai-responses', 'off'],
+  ] as const) {
+    assert.equal(models.find(m => `${m.provider}/${m.id}` === id)?.api, api, id);
+    assert.deepEqual(host.inspectModel(id).thinking, levels.split(' '), id);
+  }
+  assert.equal(host.inspectModel('unknown/missing').error, 'MODEL_UNAVAILABLE');
 });
 
 test('invalid input and stale session handles cannot reach the resolver', async () => {
