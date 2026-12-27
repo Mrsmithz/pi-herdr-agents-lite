@@ -2,8 +2,9 @@ import { zstdDecompressSync } from 'node:zlib';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { getSupportedThinkingLevels, type Model, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 
-export const supportedApis = ['openai-completions', 'openai-codex-responses', 'openai-responses'] as const;
-export type ChildModel = Model<'openai-completions'> | Model<'openai-codex-responses'> | Model<'openai-responses'>;
+export const supportedApis = ['openai-completions', 'openai-codex-responses', 'openai-responses', 'anthropic-messages'] as const;
+type ChildApi = typeof supportedApis[number];
+export type ChildModel = { [Api in ChildApi]: Model<Api> }[ChildApi];
 
 export function supportedModel(model: Model<string>): model is ChildModel {
   return supportedApis.some(api => model.api === api);
@@ -33,6 +34,7 @@ function requestEndpoint({ api, baseUrl }: ChildModel): string {
   }
   const base = baseUrl.replace(/\/+$/, '');
   const path = api === 'openai-completions' ? '/chat/completions'
+    : api === 'anthropic-messages' ? '/v1/messages?beta=true'
     : api === 'openai-responses' ? '/responses'
     : base.endsWith('/codex/responses') ? '' : base.endsWith('/codex') ? '/responses' : '/codex/responses';
   const endpoint = URL.parse(base + path);
@@ -43,6 +45,16 @@ function requestEndpoint({ api, baseUrl }: ChildModel): string {
 function wireEffort(model: ChildModel, thinking: ModelThinkingLevel): string | undefined {
   if (!getSupportedThinkingLevels(model).includes(thinking)) throw new TransportError('UNSUPPORTED_THINKING');
   if (!model.reasoning) return undefined;
+  if (model.api === 'anthropic-messages') {
+    if (thinking === 'off') return 'none';
+    const mapped = model.thinkingLevelMap?.[thinking];
+    const needsMapping = thinking === 'max' || thinking === 'xhigh';
+    if (!model.compat?.forceAdaptiveThinking || thinking === 'minimal' ||
+        ((needsMapping || mapped !== undefined) && mapped !== thinking)) {
+      throw new TransportError('UNSUPPORTED_THINKING');
+    }
+    return thinking;
+  }
   if (model.api === 'openai-completions') {
     const { compat } = model;
     if ((compat?.thinkingFormat && compat.thinkingFormat !== 'openai') || compat?.supportsReasoningEffort === false ||
@@ -60,6 +72,23 @@ function wireEffort(model: ChildModel, thinking: ModelThinkingLevel): string | u
   return thinking;
 }
 
+function matchesMessages(payload: object, managed: boolean, effort: string | undefined): boolean {
+  if (!('messages' in payload) || !Array.isArray(payload.messages) || 'fallbacks' in payload ||
+      'reasoning' in payload || 'reasoning_effort' in payload) return false;
+  const markers = payload.messages.filter(message => 'output_config' in message);
+  const thinking = 'thinking' in payload ? payload.thinking : undefined;
+  if (effort === undefined) return !thinking && !markers.length && !('output_config' in payload);
+  if (!thinking || typeof thinking !== 'object' || !('type' in thinking) || 'budget_tokens' in thinking) return false;
+  if (effort === 'none') return thinking.type === 'disabled' && !markers.length && !('output_config' in payload);
+  if (thinking.type !== 'adaptive' || !('output_config' in payload)) return false;
+  const config = payload.output_config;
+  if (!config || typeof config !== 'object' || !('effort' in config)) return false;
+  if (!managed) return !markers.length && config.effort === effort;
+  // Pi fixes the envelope at low and appends a system marker for each reply.
+  return config.effort === 'low' && markers.length > 0 && markers.at(-1) === payload.messages.at(-1) &&
+    markers.every(message => message.role === 'system' && message.output_config?.effort === effort);
+}
+
 function matchesPayload(init: RequestInit, model: ChildModel, effort: string | undefined): boolean {
   try {
     const encoding = new Headers(init.headers).get('content-encoding');
@@ -70,10 +99,12 @@ function matchesPayload(init: RequestInit, model: ChildModel, effort: string | u
     const payload: unknown = JSON.parse(body);
     if (!payload || typeof payload !== 'object' || !('model' in payload) || payload.model !== model.id) return false;
     const alternativeControls = [
-      'thinking', 'enable_thinking', 'thinking_token_budget',
+      'enable_thinking', 'thinking_token_budget',
       'chat_template_kwargs', 'chat_template_args', 'provider', 'providerOptions',
     ];
     if (alternativeControls.some(key => Object.hasOwn(payload, key))) return false;
+    if (model.api === 'anthropic-messages') return matchesMessages(payload, !!model.compat?.supportsMidConvoEffort, effort);
+    if ('thinking' in payload) return false;
     if (model.api !== 'openai-completions') {
       if ('reasoning_effort' in payload || !('input' in payload) || !Array.isArray(payload.input)) return false;
       const updates = payload.input.filter(item => item.type === 'configuration_update');
@@ -139,6 +170,10 @@ export function pinTransport(options: {
     const settings = { apiKey, reasoning: requestOptions?.reasoning, signal: requestOptions?.signal,
       fetch: guardedFetch, maxRetries: 1 };
     const send = async () => {
+      if (model.api === 'anthropic-messages') {
+        const adapter = await import('@earendil-works/pi-ai/api/anthropic-messages');
+        return adapter.streamSimple(model, context, settings);
+      }
       if (model.api === 'openai-codex-responses') {
         const adapter = await import('@earendil-works/pi-ai/api/openai-codex-responses');
         return adapter.streamSimple(model, context, { ...settings, transport: 'sse' });

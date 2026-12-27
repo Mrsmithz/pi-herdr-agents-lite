@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
 import { codexKey, codexResponse } from '../codex.ts';
+import { haikuResponse } from '../anthropic.ts';
 
 const root = process.env.XDG_RUNTIME_DIR!;
 const id = process.argv[2]!;
@@ -41,6 +42,15 @@ globalThis.fetch = async (input, init) => {
     return codexResponse();
   }
   const body = await request.json();
+  if (request.url === 'https://api.copilot.invalid/v1/messages?beta=true') {
+    if (state !== 'running' || child.pid !== process.pid || body.model !== 'claude-haiku-5.5' ||
+        request.headers.get('authorization') !== 'Bearer synthetic;proxy-ep=proxy.copilot.invalid;' ||
+        body.thinking.type !== 'adaptive' || body.output_config.effort !== 'low' ||
+        body.messages.at(-1).output_config.effort !== 'medium' ||
+        body.tools.map((tool: { name: string }) => tool.name).filter((name: string) => name !== '__pi_deferred_placeholder__').join() !==
+          'bash,read,agent_notify,agent_ping') return Response.error();
+    return haikuResponse();
+  }
   if (request.url === 'https://api.copilot.invalid/responses') {
     const updates = body.input.filter((item: { type: string }) => item.type === 'configuration_update');
     if (state !== 'running' || child.pid !== process.pid || body.model !== 'gpt-6-luna' ||
