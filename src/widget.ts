@@ -34,9 +34,8 @@ export function renderAgents(rows: Row[], width: number, now = Date.now()) {
   return lines;
 }
 
-export function watchAgents(ctx: ExtensionContext, host: Host) {
-  const rows = new Map<string, Row>();
-  for (const row of host.list()) rows.set(row.executionId, row);
+export function watchAgents(ctx: ExtensionContext, host: Pick<Host, 'subscribe' | 'result'>, active: ReturnType<Host['list']>) {
+  const rows = new Map<string, Row>(active.map(row => [row.executionId, row]));
   let timer: NodeJS.Timeout | undefined;
   let refresh: (() => void) | undefined;
   function clear() {

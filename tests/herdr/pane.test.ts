@@ -503,6 +503,13 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
     assert.throws(() => host.result(second.executionId, { offset: -1 }), { code: 'INVALID_PAGE' });
     const held = await host.launch({ ...request, task: 'hold' });
     await until(() => host.result(held.executionId).state === 'running');
+    let scans = 0;
+    const active: string[] = [];
+    const snapshot = connectDelivery({ ...host, list(filter) { scans++; return host.list(filter); } },
+      sessionId, () => assert.fail('Already acknowledged'), assert.fail, rows => active.push(...rows.map(row => row.executionId)));
+    snapshot();
+    assert.equal(scans, 1);
+    assert.deepEqual(active, [held.executionId]);
     assert.equal(host.cancel(held.executionId).state, 'stopping');
     await until(() => delivered.length === 4);
     const cancelled = host.result(held.executionId);
