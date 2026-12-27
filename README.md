@@ -2,7 +2,7 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
-**0.5.1 fixes intermittent pane cleanup.** Lite waits briefly for shell prompt commands to finish before closing an ordinary child pane.
+**0.6.0 adds offline diagnostics and explicit pane recovery.** API v1 `inspectModel('provider/id')` returns the efforts Lite can pin for a registered Pi model; `health()` checks the current Legacy workspace and active tool binaries. Neither resolves credentials nor calls a provider. Execution errors include a stage and recovery guidance.
 
 **0.5.0 adds Anthropic Messages.** For `github-copilot/claude-haiku-5.5`, use `low`, `medium`, `high`, `xhigh`, `max` or `off`. Pi maps `minimal` to `low`, so Lite rejects `minimal`. Lite verifies adaptive effort markers or explicit disabled thinking, not token-budget reasoning or server-side fallbacks. Tests use simulated Copilot credentials and responses.
 
@@ -95,6 +95,8 @@ The pane is read-only, not a second interactive Pi session. Above the working in
 Pi shows a **Subagents** widget above the editor with elapsed time, name, model, thinking level and state. It restores active rows on reload and disappears when the last execution finishes. The clock updates locally without polling Herdr or calling a model.
 
 Ordinary panes close automatically when the child finishes successfully. If a prompt hook is running, Lite rechecks the pane and original shell for about 2.5 seconds. It leaves the pane open if the shell stays busy or ownership cannot be verified. Use `agent_result` to read the report afterward.
+
+Run `/lite-panes` to list ordinary panes left behind by cleanup in this session and workspace. Inspect the pane before running `/lite-panes close <executionId>`. Lite rechecks the terminal, tab, original shell identity and idle foreground. It refuses live, failed, uncertain and managed executions. Don’t type into the pane while reclaiming it: Herdr cannot atomically check the foreground and close.
 
 The parent verifies the pane, command, PID and process start time before sending credentials over a private Unix socket. The child must complete preflight and receive authorization before its first model request. `completed` requires both a report and confirmed exit. Failed and uncertain panes remain available for inspection.
 

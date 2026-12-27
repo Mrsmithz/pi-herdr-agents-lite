@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 case $(uname -s) in
-  Linux) isolate=(unshare -Urn /usr/bin/env) ;;
+  Linux)
+    isolate=(unshare -Urn /usr/bin/env)
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+      # Ubuntu runners deny unprivileged uid maps. Drop privileges before running any project code.
+      isolate=(sudo -n /usr/bin/unshare --net /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups /usr/bin/env)
+    fi ;;
   # macOS 27 denies exec of /bin/ps inside sandbox-exec, including network-only profiles.
   Darwin) isolate=(/usr/bin/env) ;;
   *) echo 'Unsupported platform' >&2; exit 1 ;;

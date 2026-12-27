@@ -1,4 +1,4 @@
-name: macOS 27 packaged host
+name: Packaged host
 on:
   workflow_dispatch:
   pull_request:
@@ -13,7 +13,11 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, xcode-27]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -23,7 +27,19 @@ jobs:
         with:
           node-version: '24.19.0'
           package-manager-cache: false
+      - name: Prepare Linux tools and verified Legacy Herdr 0.9.5
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fd-find ripgrep
+          mkdir "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP/bin"
+          curl -fsSL -o herdr https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64
+          echo '14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  herdr' | sha256sum -c -
+          chmod +x herdr
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Prepare Apple Silicon tools and verified Legacy Herdr 0.9.5
+        if: runner.os == 'macOS'
         run: |
           sw_vers
           test "$(sw_vers -productVersion | cut -d. -f1)" = 27

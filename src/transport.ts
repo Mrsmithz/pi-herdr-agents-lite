@@ -72,6 +72,17 @@ function wireEffort(model: ChildModel, thinking: ModelThinkingLevel): string | u
   return thinking;
 }
 
+export function inspectModel(model: Model<string>) {
+  if (!supportedModel(model)) return { error: 'UNSUPPORTED_MODEL_API', thinking: [] };
+  try { requestEndpoint(model); }
+  catch { return { error: 'INVALID_ENDPOINT', thinking: [] }; }
+  const thinking = getSupportedThinkingLevels(model).filter(level => {
+    try { wireEffort(model, level); return true; }
+    catch { return false; }
+  });
+  return thinking.length ? { thinking } : { error: 'UNSUPPORTED_THINKING', thinking };
+}
+
 function matchesMessages(payload: object, managed: boolean, effort: string | undefined): boolean {
   if (!('messages' in payload) || !Array.isArray(payload.messages) || 'fallbacks' in payload ||
       'reasoning' in payload || 'reasoning_effort' in payload) return false;

@@ -177,21 +177,26 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
       try { runtime.beforeDispatch?.(); }
       catch { interrupt.abort('cancelled'); }
     }
+    data.stage = 'pane creation';
     checkpoint('starting');
     if (stop.aborted) return store.finish(data);
     const pane = managed?.pane ?? await panes.create(cwd, launch.name).catch(() => undefined);
     if (!pane) return uncertain();
     data.pane = pane;
+    data.stage = 'dispatch';
     checkpoint('starting');
     const exited = await withChannel(async (path, accept) => {
       data.shell = await panes.dispatch(pane, executionId, path, managed);
+      data.stage = 'receipt';
       checkpoint('starting');
       runtime.onDispatched?.(executionIds(data));
       const client = await accept();
       const { send, receive } = channel(client);
       const child = receipt(await receive(), executionId, pane, cwd);
+      data.stage = 'ownership';
       if (!await owns(pane, child, executionId)) return false;
       data.child = child;
+      data.stage = 'readiness';
       checkpoint('starting');
 
       const run = async () => {
@@ -206,6 +211,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
         if (verified.directory !== current.directory || verified.git !== current.git) throw Error('CHECKOUT_CHANGED');
         if (stop.aborted) return;
         client.setTimeout(0);
+        data.stage = 'execution';
         checkpoint('running');
         if (stop.aborted) return;
         send('start');
@@ -260,6 +266,7 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
       try {
         if (stop.aborted) cancel();
         else await run();
+        if (!data.failure && (data.reportHash || data.stop)) data.stage = 'exit';
         return await confirmExit(child, client) && stopRecorded;
       } finally {
         clearInterval(monitor);
@@ -268,10 +275,16 @@ async function start(launch: LaunchRequest, runtime: PaneRuntime, signal?: Abort
     }).catch(() => false);
     if (!exited || !data.shell) return uncertain();
     await releaseAgent(pane, executionId).catch(() => {});
-    if (shellLease && !shellReleased(shellLease)) return uncertain();
+    if (shellLease && !shellReleased(shellLease)) {
+      data.stage = 'shell release';
+      return uncertain();
+    }
     stop.removeEventListener('abort', recordStop);
     const result = store.finish(data);
-    if (!managed && result.outcome !== 'failed') await panes.close(pane, data.shell).catch(() => {});
+    if (data.cleanupPending && await panes.close(pane, data.shell).catch(() => false)) {
+      data.cleanupPending = false;
+      store.checkpoint(data);
+    }
     return result;
   }
 }
