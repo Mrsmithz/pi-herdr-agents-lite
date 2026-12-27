@@ -138,6 +138,12 @@ export class HerdrUnavailable extends Error {
   readonly code = 'HERDR_UNAVAILABLE';
 }
 
+function isWorkspacePane(workspace: string, parent: string | undefined): parent is string {
+  if (!parent) return false;
+  const match = /^(w[0-9A-HJKMNP-TV-Z]+):p[0-9A-HJKMNP-TV-Z]+$/.exec(parent);
+  return match?.[1] === workspace;
+}
+
 export async function currentWorkspace() {
   if (!supportedPlatform()) throw new HerdrUnavailable('Legacy Herdr requires Linux or macOS.');
   const parent = process.env.HERDR_PANE_ID;
@@ -149,7 +155,7 @@ export async function currentWorkspace() {
     }
     failure = 'Cannot reach the current pane. Check herdr pane current --current and the Herdr server connection.';
     const { pane: current } = await query(paneResult, 'pane', 'current', '--current');
-    if (current.pane_id !== parent || !/^w\d+$/.test(current.workspace_id) || !parent.startsWith(`${current.workspace_id}:p`)) {
+    if (current.pane_id !== parent || !isWorkspacePane(current.workspace_id, parent)) {
       throw new HerdrUnavailable('Herdr returned a different pane or workspace. Restart Pi in a fresh Legacy Herdr pane.');
     }
     failure = 'Cannot verify the current pane. Check herdr pane process-info --current on the running server.';
@@ -187,7 +193,7 @@ export class LegacyPanes {
   #pending = Promise.resolve();
 
   constructor(workspace: string, parent = process.env.HERDR_PANE_ID) {
-    if (!/^w\d+$/.test(workspace) || !parent?.startsWith(`${workspace}:p`)) throw Error('HERDR_WORKSPACE');
+    if (!isWorkspacePane(workspace, parent)) throw Error('HERDR_WORKSPACE');
     this.workspace = workspace;
     this.#parent = parent;
   }
