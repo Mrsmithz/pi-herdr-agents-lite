@@ -10,6 +10,7 @@ import { prepareChild, runChild, type ChildRuntime } from '../src/child.ts';
 import { paneTools } from '../src/pane-tools.ts';
 import { pinTransport } from '../src/transport.ts';
 import { codexKey, codexResponse } from './codex.ts';
+import { haikuResponse } from './anthropic.ts';
 
 const launch = { name: 'review', task: 'Read the fixture', instructions: 'Report the result',
   model: 'fixture/alpha', thinking: 'medium', tools: ['read'] };
@@ -198,6 +199,73 @@ test('Codex checks the compressed SSE payload on retries and rejects effort chan
   message.providerThinkingLevel = 'high';
   assert.deepEqual(await runChild(launch, { ...runtime, history }), { kind: 'failed', code: 'REQUEST_POLICY' });
   assert.equal(requests.length, 2);
+});
+
+function haiku() {
+  const { runtime, requests, effects } = fixture();
+  runtime.model = { ...runtime.model, api: 'anthropic-messages', id: 'claude-haiku-5.5', provider: 'github-copilot',
+    baseUrl: 'https://copilot.invalid', thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
+    compat: { forceAdaptiveThinking: true, supportsMidConvoEffort: true } };
+  runtime.fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    return haikuResponse();
+  };
+  return { runtime, requests, effects, request: { ...launch, model: 'github-copilot/claude-haiku-5.5' } };
+}
+
+test('Copilot Haiku pins every effort marker across retries, tool calls and resumed history', async t => {
+  const { runtime, requests, effects, request } = haiku();
+  runtime.cwd = mkdtempSync(join(tmpdir(), 'lite-'));
+  t.after(() => rmSync(runtime.cwd, { recursive: true, force: true }));
+  writeFileSync(join(runtime.cwd, 'sample'), 'fixture contents');
+  runtime.fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    if (requests.length === 1) return new Response('busy', { status: 429, headers: { 'retry-after-ms': '1' } });
+    return haikuResponse(requests.length === 2);
+  };
+  const history: NonNullable<ChildRuntime['history']> = [];
+  runtime.checkpoint = async message => { history.push(message); };
+  assert.deepEqual(await runChild(request, runtime), { kind: 'report', report: 'done' });
+  assert.deepEqual(effects, ['read']);
+  assert.equal(requests.length, 3);
+  for (const outgoing of requests) {
+    assert.equal(outgoing.url, 'https://copilot.invalid/v1/messages?beta=true');
+    assert.equal(outgoing.redirect, 'error');
+    const body = await outgoing.json();
+    assert.equal(body.model, 'claude-haiku-5.5');
+    assert.equal(body.thinking.type, 'adaptive');
+    assert.equal(body.output_config.effort, 'low');
+    assert.equal(body.messages.at(-1).output_config.effort, 'medium');
+    if (outgoing === requests.at(-1)) assert.match(JSON.stringify(body.messages), /fixture contents/);
+  }
+  const message = history[0];
+  assert.ok(message?.role === 'assistant');
+  message.providerThinkingLevel = 'high';
+  assert.deepEqual(await runChild(request, { ...runtime, history }), { kind: 'failed', code: 'REQUEST_POLICY' });
+  assert.equal(requests.length, 3);
+});
+
+test('Anthropic checks direct adaptive effort and refuses server-side model fallbacks', async () => {
+  const { runtime, requests, request } = haiku();
+  runtime.model = { ...runtime.model, api: 'anthropic-messages', compat: { forceAdaptiveThinking: true } };
+  assert.deepEqual(await runChild(request, runtime), { kind: 'report', report: 'done' });
+  assert.equal((await requests[0]!.json()).output_config.effort, 'medium');
+  runtime.model.compat = { forceAdaptiveThinking: true, allowedFallbackModels: [
+    { provider: 'github-copilot', model: 'other', cost: runtime.model.cost },
+  ] };
+  assert.deepEqual(await runChild(request, runtime), { kind: 'failed', code: 'REQUEST_POLICY' });
+  assert.equal(requests.length, 1);
+});
+
+test('Haiku sends disabled thinking explicitly and rejects lossy effort mappings before dispatch', async () => {
+  const { runtime, requests, request } = haiku();
+  await assert.rejects(runChild({ ...request, thinking: 'minimal' }, runtime), { code: 'UNSUPPORTED_THINKING' });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await runChild({ ...request, thinking: 'off' }, runtime), { kind: 'report', report: 'done' });
+  const body = await requests[0]!.json();
+  assert.deepEqual(body.thinking, { type: 'disabled' });
+  assert.equal(body.output_config, undefined);
+  assert.equal(body.messages.at(-1).role, 'user');
 });
 
 test('Responses pins standard effort, explicit off and non-reasoning requests', async () => {

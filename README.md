@@ -2,6 +2,8 @@
 
 Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the task, exact model, thinking level, tools and concurrency. The host supervises each execution, retains its result and optionally gives it a separate Git worktree. It does not require dstack, pi-herdr-agents or Maestro.
 
+**0.5.0 adds Anthropic Messages.** For `github-copilot/claude-haiku-5.5`, use `low`, `medium`, `high`, `xhigh`, `max` or `off`. Pi maps `minimal` to `low`, so Lite rejects `minimal`. Lite verifies adaptive effort markers or explicit disabled thinking, not token-budget reasoning or server-side fallbacks. Tests use simulated Copilot credentials and responses.
+
 **0.4.2 names the tools denied before launch.** For example, if `grep` and `find` are inactive, request only `["bash", "read"]` if those tools are active and sufficient. To resume, restore the original permissions rather than changing the tool list.
 
 **0.4.1 fixes launches in workspaces with letters in their IDs.** Lite now recognizes Herdr pane IDs such as `wG:p1` while still checking that the pane belongs to the current workspace.
@@ -17,11 +19,11 @@ Run standalone Pi agents in visible Legacy Herdr panes. The caller chooses the t
 Use Node.js 24.19.0, the Node.js distribution of Pi 1.11.0 and Legacy Herdr (tested with 0.9.5 on Linux and macOS). Lite checks the CLI’s pane capabilities and validates live process information rather than requiring an exact Herdr version. Herdr Core is not supported. The child uses the launching Pi installation’s runtime packages. Finish active executions before upgrading, then start Pi from a trusted project inside a Legacy Herdr pane:
 
 ```sh
-pi install npm:pi-herdr-agents-lite@0.4.2
+pi install npm:pi-herdr-agents-lite@0.5.0
 pi
 ```
 
-For a single session, use `pi -e npm:pi-herdr-agents-lite@0.4.2`.
+For a single session, use `pi -e npm:pi-herdr-agents-lite@0.5.0`.
 
 Load only one copy. Ask Pi to search for `Herdr subagent` without launching one. Lite activates Pi’s built-in `tool_search` when available and leaves the eight agent tools deferred. With `-ne`, explicitly add `-e builtin:tool-search`; explicit tool exclusions still apply. SDK hosts can add Pi’s `createToolSearchExtension()`.
 

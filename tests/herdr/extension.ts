@@ -21,7 +21,7 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
   } }));
   writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ 'github-copilot': {
     type: 'oauth', access: 'synthetic;proxy-ep=proxy.copilot.invalid;', refresh: 'fixture',
-    expires: Date.now() + 3600000, availableModelIds: ['gpt-6-luna'],
+    expires: Date.now() + 3600000, availableModelIds: ['gpt-6-luna', 'claude-haiku-5.5'],
   } }), { mode: 0o600 });
   const eventBus = createEventBus();
   const settingsManager = SettingsManager.inMemory({}, { projectTrusted: true });
@@ -143,6 +143,12 @@ export async function checkExtension(runtime: PaneRuntime, paneId: string, until
     const copilotResult = host.result(copilot.executionId);
     assert.ok('report' in copilotResult && copilotResult.report === 'done', JSON.stringify(copilotResult));
     assert.equal(requests, 5);
+    assert.ok(host.capabilities().apis.includes('anthropic-messages'));
+    const haiku = await host.launch({ ...request, task: 'Read only', model: 'github-copilot/claude-haiku-5.5' });
+    await until(() => host.result(haiku.executionId).state === 'finished' && !session.isStreaming);
+    const report = host.result(haiku.executionId);
+    assert.ok('report' in report && report.report === 'done', JSON.stringify(report));
+    assert.equal(requests, 6);
     assert.equal(screen(), '');
     assert.deepEqual(errors, []);
   } finally {
