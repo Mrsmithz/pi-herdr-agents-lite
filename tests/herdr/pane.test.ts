@@ -295,7 +295,9 @@ test('private Legacy server supervises real Pi children', { timeout: 100_000 }, 
       await assert.rejects(resumePane({ ...request, ...extra }, runtime), { code: 'INVALID_RESUME' });
     }
     await assert.rejects(resumePane(request, { ...runtime, sessionId: 'other' }), { code: 'SESSION_MISMATCH' });
-    await assert.rejects(resumePane(request, { ...runtime, allowedTools: ['read'] }), { code: 'TOOL_DENIED' });
+    await assert.rejects(resumePane(request, { ...runtime, allowedTools: ['read'] }), {
+      code: 'TOOL_DENIED', message: 'Parent session does not allow: write. No child started. Resume requires the original tool permissions.',
+    });
     await assert.rejects(resumePane(request, { ...runtime, apiKey: '' }), { code: 'MISSING_AUTH' });
     await assert.rejects(resumePane(request, { ...runtime, model: { ...runtime.model, id: 'other' } }), { code: 'MODEL_MISMATCH' });
     await assert.rejects(resumePane(request, { ...runtime, model: { ...runtime.model, baseUrl: 'https://other.invalid' } }), { code: 'ENDPOINT_CHANGED' });
